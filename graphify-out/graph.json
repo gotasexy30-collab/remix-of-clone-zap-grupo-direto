@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-15T03:15:15.135086+00:00",
+  "generated_at": "2026-12-15T03:17:57.253493+00:00",
   "files": [
     {
       "path": "tsconfig.node.json",
@@ -83,7 +83,7 @@
     },
     {
       "path": "api/nexuspag-webhook.ts",
-      "bytes": 10127
+      "bytes": 10130
     },
     {
       "path": "api/funnel-metrics.ts",
@@ -103,7 +103,7 @@
     },
     {
       "path": "api/generate-pix.ts",
-      "bytes": 11013
+      "bytes": 11016
     },
     {
       "path": "api/meta-capi.ts",
@@ -115,7 +115,7 @@
     },
     {
       "path": "api/meta-capi-retry.ts",
-      "bytes": 958
+      "bytes": 961
     },
     {
       "path": "src/main.tsx",
@@ -593,7 +593,7 @@
     },
     {
       "source": "api/nexuspag-webhook.ts",
-      "target": "../lib/metaPurchase"
+      "target": "../lib/metaPurchase.js"
     },
     {
       "source": "api/lead-step.ts",
@@ -601,7 +601,7 @@
     },
     {
       "source": "api/generate-pix.ts",
-      "target": "../lib/metaPurchase"
+      "target": "../lib/metaPurchase.js"
     },
     {
       "source": "api/meta-capi.ts",
@@ -609,7 +609,7 @@
     },
     {
       "source": "api/meta-capi-retry.ts",
-      "target": "../lib/metaPurchase"
+      "target": "../lib/metaPurchase.js"
     },
     {
       "source": "src/main.tsx",
