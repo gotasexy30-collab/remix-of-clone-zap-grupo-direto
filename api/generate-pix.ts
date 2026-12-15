@@ -1,4 +1,6 @@
-const META_GRAPH_VERSION = 'v19.0';
+import { deliverMetaPurchase } from '../lib/metaPurchase';
+// v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
+const META_GRAPH_VERSION = 'v25.0';
 const APPROVED_STATUSES = new Set(['paid', 'approved', 'completed', 'confirmed', 'success', 'pago', 'confirmado', 'concluido']);
 
 function normalizeStatus(value: unknown): string {
@@ -111,46 +113,11 @@ async function recordApprovedPurchase({ paymentId, amount, sessionId, approvedAt
   const response = await fetch(`${url}/rest/v1/purchases`, {
     method: 'POST',
     headers: { ...databaseHeaders(databaseKey), 'Content-Type': 'application/json', Prefer: 'return=representation' },
-    body: JSON.stringify({ mp_payment_id: paymentId, amount: Math.max(0, Math.min(Number(amount) || 0, 10000)), session_id: sessionId.slice(0, 200), status: 'approved', approved_at: new Date((approvedAt || Math.floor(Date.now() / 1000)) * 1000).toISOString() }),
+    body: JSON.stringify({ mp_payment_id: paymentId, amount: Math.max(0, Math.min(Number(amount) || 0, 10000)), session_id: sessionId.slice(0, 200), status: 'approved', approved_at: new Date((approvedAt || Math.floor(Date.now() / 1000)) * 1000).toISOString(), meta_capi_enqueued_at: new Date().toISOString(), meta_capi_next_attempt_at: new Date().toISOString() }),
   });
   if (!response.ok) return false;
   const rows = await response.json().catch(() => []);
   return Array.isArray(rows) && rows.length > 0;
-}
-
-async function sendCapiPurchase({
-  paymentId,
-  amount,
-  req,
-  metadata = {},
-  eventTime,
-}: {
-  paymentId: string;
-  amount: number;
-  req: any;
-  metadata?: Record<string, any>;
-  eventTime?: number;
-}): Promise<void> {
-  const accessToken = await getMetaCapiToken();
-  if (!accessToken) return;
-  const pixelId = await getMetaPixelId();
-  if (!pixelId) return;
-  const safeAmount = Math.max(0, Math.min(Number(amount) || 0, 10000));
-  const clientIp = getClientIp(req);
-  const userAgent = String(req.headers?.['user-agent'] || '');
-  const meta = metadata?.meta && typeof metadata.meta === 'object' ? metadata.meta : metadata;
-  const userData: Record<string, string> = {};
-  const storedIp = String(meta?.client_ip_address || meta?.ip_address || '').trim();
-  const storedUserAgent = String(meta?.user_agent || meta?.client_user_agent || '').trim();
-  const fbp = String(meta?.fbp || '').trim();
-  const fbc = String(meta?.fbc || '').trim();
-  if (clientIp || storedIp) userData.client_ip_address = clientIp || storedIp;
-  if (userAgent || storedUserAgent) userData.client_user_agent = userAgent || storedUserAgent;
-  if (fbp) userData.fbp = fbp;
-  if (fbc) userData.fbc = fbc;
-  const payload = { data: [{ event_name: 'Purchase', event_time: eventTime || Math.floor(Date.now() / 1000), event_id: `np_${paymentId}`, action_source: 'website', event_source_url: String(req.headers?.referer || req.headers?.origin || ''), user_data: userData, custom_data: { value: safeAmount, currency: 'BRL' } }] };
-  const response = await fetch(`https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...payload, access_token: accessToken }) });
-  if (!response.ok) return;
 }
 
 export default async function handler(req, res) {
@@ -219,15 +186,8 @@ export default async function handler(req, res) {
           sessionId: txSession || requestSession,
           approvedAt: transactionEventTime,
         });
-        if (inserted) {
-          await sendCapiPurchase({
-            paymentId,
-            amount: paidAmount,
-            req,
-            metadata: transactionMetadata,
-            eventTime: transactionEventTime,
-          });
-        }
+        // A Meta não deve atrasar a aprovação: falhas ficam na fila de novas tentativas.
+        await deliverMetaPurchase(paymentId);
       }
       return res.status(200).json({ status: approved ? 'approved' : (raw || 'pending') });
     }

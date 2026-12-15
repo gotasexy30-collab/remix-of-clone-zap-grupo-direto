@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 
-const META_GRAPH_VERSION = 'v19.0';
+// v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
+const META_GRAPH_VERSION = 'v25.0';
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Credentials': 'true',

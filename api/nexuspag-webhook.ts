@@ -1,4 +1,6 @@
-const META_GRAPH_VERSION = 'v19.0';
+import { deliverMetaPurchase } from '../lib/metaPurchase';
+// v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
+const META_GRAPH_VERSION = 'v25.0';
 const APPROVED_STATUSES = new Set(['paid', 'approved', 'completed', 'confirmed', 'success', 'pago', 'confirmado', 'concluido']);
 
 function normalizeStatus(value: unknown): string {
@@ -124,48 +126,13 @@ async function recordPurchase(paymentId: string, amount: number, sessionId: stri
       session_id: sessionId.slice(0, 200),
       status: 'approved',
       approved_at: new Date((approvedAt || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
+      meta_capi_enqueued_at: new Date().toISOString(),
+      meta_capi_next_attempt_at: new Date().toISOString(),
     }),
   });
   if (!response.ok) throw new Error(`Falha ao registrar venda: ${response.status}`);
   const inserted = await response.json().catch(() => []);
   return Array.isArray(inserted) && inserted.length > 0;
-}
-
-async function sendPurchaseToMeta(paymentId: string, amount: number, metadata: Record<string, any>, eventTime?: number) {
-  const pixelId = await getSetting('meta_pixel_id');
-  const accessToken = process.env.META_CAPI_TOKEN || (await getSetting('meta_capi_token'));
-  if (!pixelId || !accessToken) throw new Error('Pixel ID ou token CAPI não configurado');
-
-  const userData: Record<string, string> = {};
-  const clientIp = getClientIpFromMetadata(metadata);
-  if (clientIp) userData.client_ip_address = clientIp;
-  if (metadata?.user_agent) userData.client_user_agent = String(metadata.user_agent);
-  if (metadata?.fbp) userData.fbp = String(metadata.fbp);
-  if (metadata?.fbc) userData.fbc = String(metadata.fbc);
-
-  const response = await fetch(
-    `https://graph.facebook.com/${META_GRAPH_VERSION}/${encodeURIComponent(pixelId)}/events`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        data: [{
-          event_name: 'Purchase',
-          event_time: eventTime || Math.floor(Date.now() / 1000),
-          event_id: `np_${paymentId}`,
-          action_source: 'website',
-          event_source_url: String(metadata?.event_source_url || ''),
-          user_data: userData,
-          custom_data: {
-            value: Math.max(0, Math.min(Number(amount) || 0, 10000)),
-            currency: 'BRL',
-          },
-        }],
-        access_token: accessToken,
-      }),
-    },
-  );
-  if (!response.ok) throw new Error(`Meta recusou o Purchase: ${response.status}`);
 }
 
 export default async function handler(req: any, res: any) {
@@ -243,7 +210,8 @@ export default async function handler(req: any, res: any) {
       return res.status(200).json({ ok: true, status: 'approved', recorded: true, offer: 'sorteio_cota' });
     }
     const inserted = await recordPurchase(paymentId, amount, String(metadata?.session_id || ''), transactionEventTime);
-    if (inserted) await sendPurchaseToMeta(paymentId, amount, metadata?.meta ?? metadata, transactionEventTime);
+    // Envio recuperável: uma falha na Meta não cancela nem altera a venda confirmada.
+    await deliverMetaPurchase(paymentId);
 
     return res.status(200).json({ ok: true, status: 'approved', recorded: inserted });
   } catch (error) {
