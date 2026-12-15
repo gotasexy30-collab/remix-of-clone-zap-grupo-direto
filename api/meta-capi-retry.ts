@@ -1,4 +1,4 @@
-import { retryPendingMetaPurchases } from '../lib/metaPurchase';
+import { retryPendingMetaPurchases } from '../lib/metaPurchase.js';
 
 /** Executado pela Vercel Cron. Sem CRON_SECRET configurado, o endpoint não opera. */
 export default async function handler(req: any, res: any) {
