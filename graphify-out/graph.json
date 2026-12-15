@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-15T03:00:43.904199+00:00",
+  "generated_at": "2026-12-15T03:01:02.327289+00:00",
   "files": [
     {
       "path": "tsconfig.node.json",
@@ -103,7 +103,7 @@
     },
     {
       "path": "api/generate-pix.ts",
-      "bytes": 12750
+      "bytes": 11013
     },
     {
       "path": "api/meta-capi.ts",
@@ -112,6 +112,10 @@
     {
       "path": "api/sorteio-pix.ts",
       "bytes": 8726
+    },
+    {
+      "path": "api/meta-capi-retry.ts",
+      "bytes": 958
     },
     {
       "path": "src/main.tsx",
@@ -596,8 +600,16 @@
       "target": "node:crypto"
     },
     {
+      "source": "api/generate-pix.ts",
+      "target": "../lib/metaPurchase"
+    },
+    {
       "source": "api/meta-capi.ts",
       "target": "@supabase/supabase-js"
+    },
+    {
+      "source": "api/meta-capi-retry.ts",
+      "target": "../lib/metaPurchase"
     },
     {
       "source": "src/main.tsx",
