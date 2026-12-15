@@ -1,4 +1,5 @@
-const META_GRAPH_VERSION = 'v19.0';
+// v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
+const META_GRAPH_VERSION = 'v25.0';
 const APPROVED_STATUSES = new Set(['paid', 'approved', 'completed', 'confirmed', 'success', 'pago', 'confirmado', 'concluido']);
 
 function normalizeStatus(value: unknown): string {
