@@ -163,7 +163,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
       }
       setPix({ id: String(data.id), qr_code: data.qr_code || '', qr_code_base64: data.qr_code_base64 || '' });
       trackEvent('checkout_button_click');
-      trackEventDual('Lead', { value: PLAN_PRICE, currency: 'BRL' });
+      trackEventDual('Lead', { value: PLAN_PRICE, currency: 'BRL' }, `lead_np_${String(data.id)}`);
       logTrackedEvent('PixGenerated');
     } catch (error) {
       console.error('Fetch error:', error);
@@ -321,7 +321,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
       clearTimeout(pollRef.current);
       pollRef.current = null;
     }
-    trackEventDual('Purchase', { value: PLAN_PRICE, currency: 'BRL' }, `np_${pix?.id || 'manual'}`);
+    if (pix?.id) trackEventDual('Purchase', { value: PLAN_PRICE, currency: 'BRL' }, `np_${pix.id}`);
     if (pix?.id) {
       sessionStorage.setItem('protection_parent_payment_id', String(pix.id));
       window.location.href = '/checkout-protecao';

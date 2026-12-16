@@ -116,6 +116,17 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: 'Código de teste inválido. Use o formato TEST seguido de números.' });
     }
 
+    const eventName = String(body?.event_name || '');
+    const eventId = typeof body?.event_id === 'string' ? body.event_id.trim() : '';
+    if (!eventName || !eventId || eventId.length > 200) {
+      return res.status(400).json({ error: 'event_name e event_id obrigatórios.' });
+    }
+    // Compatibilidade com abas antigas. Purchase real é enviado apenas pela fila
+    // do pagamento confirmado, não por este endpoint público de tracking.
+    if (eventName === 'Purchase' && !testEventCode) {
+      return res.status(200).json({ success: true, ignored: true, reason: 'Purchase gerenciado pelo servidor de pagamento' });
+    }
+
     // Prepara e flexibiliza a leitura do novo token CAPI
     let token = process.env.META_CAPI_TOKEN || process.env.VITE_META_CAPI_TOKEN || '';
     if (!token) {
@@ -139,7 +150,11 @@ export default async function handler(req: any, res: any) {
       ? body.user_data : {};
     const userData: Record<string, string> = {};
     for (const key of ['fbp', 'fbc'] as const) {
-      const value = supplied[key];
+      const rawCookies = String(req.headers?.cookie || '');
+      const cookie = rawCookies.split(';').map(v => v.trim()).find(v => v.startsWith('_' + key + '='));
+      let cookieValue = '';
+      try { cookieValue = cookie ? decodeURIComponent(cookie.slice(key.length + 2)) : ''; } catch { /* ignore */ }
+      const value = supplied[key] || cookieValue;
       if (typeof value === 'string' && value.trim()) userData[key] = value.trim().slice(0, 512);
     }
 
@@ -160,9 +175,9 @@ export default async function handler(req: any, res: any) {
       data: [
         {
           action_source: body.action_source || 'website',
-          event_name: body.event_name,
+          event_name: eventName,
           event_time: body.event_time || Math.floor(Date.now() / 1000),
-          event_id: body.event_id,
+          event_id: eventId,
           event_source_url: body.event_source_url || String(req.headers?.referer || req.headers?.origin || ''),
           user_data: userData,
           custom_data: body.custom_data || {},
@@ -205,6 +220,8 @@ export default async function handler(req: any, res: any) {
         pixel_id: pixelId,
         event_name: String(body.event_name || ''),
         events_received: fbData.events_received ?? null,
+        has_event_id: Boolean(eventId),
+        user_data_keys: Object.keys(userData),
       });
     }
     return res.status(200).json({ success: true, ...fbData });
