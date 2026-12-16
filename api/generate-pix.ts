@@ -201,6 +201,8 @@ export default async function handler(req, res) {
     const mergedMeta = {
       ...clientMeta,
       ...(serverClientIp ? { client_ip_address: serverClientIp } : {}),
+      ...(req.headers?.['user-agent'] ? { user_agent: String(req.headers['user-agent']).slice(0, 2048) } : {}),
+      ...(!clientMeta.event_source_url && req.headers?.referer ? { event_source_url: String(req.headers.referer).slice(0, 2048) } : {}),
     };
     const payload = {
       amount: Number(amount),

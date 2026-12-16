@@ -7,7 +7,7 @@ const APPROVED = new Set(['paid', 'approved', 'completed', 'confirmed', 'success
 
 type Purchase = {
   id: string; mp_payment_id: string; amount: number; status: string;
-  approved_at: string | null; meta_capi_enqueued_at: string | null;
+  approved_at: string | null; session_id: string | null; meta_capi_enqueued_at: string | null;
   meta_capi_sent_at: string | null; meta_capi_next_attempt_at: string | null;
   meta_capi_attempts: number;
 };
@@ -44,8 +44,15 @@ function transactionTime(value: string | null): number {
   return Number.isFinite(parsed) ? parsed : Math.floor(Date.now() / 1000);
 }
 function getSafeMeta(transaction: any): Record<string, any> {
-  const wrapper = transaction?.metadata && typeof transaction.metadata === 'object' ? transaction.metadata : {};
-  return wrapper.meta && typeof wrapper.meta === 'object' ? wrapper.meta : wrapper;
+  const asObject = (value: unknown): Record<string, any> => {
+    try {
+      const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch { return {}; }
+  };
+  const wrapper = asObject(transaction?.metadata);
+  // Alguns retornos possuem chaves diretamente em metadata e outros em meta.
+  return { ...wrapper, ...asObject(wrapper.meta) };
 }
 /** Somente uma requisição pode reivindicar cada Purchase a cada intervalo. */
 async function claimPurchase(purchase: Purchase, key: string, url: string): Promise<boolean> {
@@ -80,7 +87,7 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
   try {
     const rows = await dbRead<Purchase[]>(url, key,
       'purchases?mp_payment_id=eq.' + encodeURIComponent(paymentId) +
-      '&select=id,mp_payment_id,amount,status,approved_at,meta_capi_enqueued_at,meta_capi_sent_at,meta_capi_next_attempt_at,meta_capi_attempts&limit=1');
+      '&select=id,mp_payment_id,amount,status,approved_at,session_id,meta_capi_enqueued_at,meta_capi_sent_at,meta_capi_next_attempt_at,meta_capi_attempts&limit=1');
     const purchase = rows[0];
     if (!purchase || purchase.status !== 'approved' || !purchase.meta_capi_enqueued_at || purchase.meta_capi_sent_at) return false;
     const eventTime = transactionTime(purchase.approved_at);
@@ -119,6 +126,30 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
       userData.client_ip_address = String(meta.client_ip_address || meta.ip_address).slice(0, 80);
     if (meta?.user_agent || meta?.client_user_agent)
       userData.client_user_agent = String(meta.user_agent || meta.client_user_agent).slice(0, 2048);
+    // Se o gateway não devolver os metadados do navegador, recuperar somente
+    // dados já registrados para a mesma sessão, sem inventar IP ou identidade.
+    if (purchase.session_id && /^[A-Za-z0-9_-]{1,200}$/.test(purchase.session_id)) {
+      const session = encodeURIComponent(purchase.session_id);
+      const before = encodeURIComponent(new Date(eventTime * 1000 + 999).toISOString());
+      if (!userData.client_user_agent) {
+        try {
+          const visits = await dbRead<Array<{ user_agent: string }>>(url, key,
+            'page_visits?select=user_agent&session_id=eq.' + session + '&visited_at=lte.' + before + '&order=visited_at.desc&limit=1');
+          if (visits[0]?.user_agent) userData.client_user_agent = visits[0].user_agent.slice(0, 2048);
+        } catch { /* não interfere na venda */ }
+      }
+      if (!userData.fbc) {
+        try {
+          const rows = await dbRead<Array<{ fbclid: string; captured_at: string }>>(url, key,
+            'landing_attributions?select=fbclid,captured_at&session_id=eq.' + session + '&fbclid=not.is.null&captured_at=lte.' + before + '&order=captured_at.desc&limit=1');
+          const row = rows[0];
+          const captured = Date.parse(row?.captured_at || '');
+          if (row && /^[A-Za-z0-9_-]{1,400}$/.test(row.fbclid) && Number.isFinite(captured) &&
+              captured <= eventTime * 1000 + 999 && eventTime * 1000 - captured < 90 * 24 * 3600 * 1000)
+            userData.fbc = 'fb.1.' + captured + '.' + row.fbclid;
+        } catch { /* não interfere na venda */ }
+      }
+    }
     const response = await fetch('https://graph.facebook.com/' + META_GRAPH_VERSION + '/' + encodeURIComponent(pixelId) + '/events', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -137,7 +168,7 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
     if (!response.ok || responseBody?.error || !(Number(responseBody?.events_received) >= 1))
       throw new Error('Meta não aceitou o evento: HTTP ' + response.status);
     await patchPurchase(purchase.id, { meta_capi_sent_at: new Date().toISOString() }, key, url, '&meta_capi_sent_at=is.null');
-    console.info('[Meta Purchase] Evento confirmado', { payment_tail: paymentId.slice(-5) });
+    console.info('[Meta Purchase] Evento confirmado', { payment_tail: paymentId.slice(-5), has_event_id: true, user_data_keys: Object.keys(userData) });
     return true;
   } catch (error) {
     // Nunca loga token, cookies, IP ou payload do cliente.

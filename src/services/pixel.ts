@@ -12,6 +12,7 @@ let pixelLoaded = false;
 let currentPixelId = '';
 let pixelInitPromise: Promise<void> | null = null;
 const eventQueue: Array<{ method: string, args: any[] }> = [];
+const sentBrowserEvents = new Set<string>();
 
 export function initMetaPixel(): Promise<void> {
   if (pixelLoaded) return Promise.resolve();
@@ -56,12 +57,12 @@ export function initMetaPixel(): Promise<void> {
   })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
 
   window.fbq?.('init', pixelId);
-  window.fbq?.('track', 'PageView');
+  window.fbq?.('trackSingle', pixelId, 'PageView');
   pixelLoaded = true;
 
   while (eventQueue.length > 0) {
     const ev = eventQueue.shift();
-    if (ev && window.fbq) window.fbq(ev.method, ...ev.args);
+    if (ev && window.fbq) window.fbq(ev.method, currentPixelId, ...ev.args);
   }
   })().finally(() => {
     // Uma leitura temporariamente malsucedida do banco pode ser repetida
@@ -88,12 +89,28 @@ function getCookie(name: string): string {
 export function getMetaTrackingContext() {
   return {
     fbp: getCookie('_fbp'),
-    fbc: getCookie('_fbc'),
+    fbc: getCookie('_fbc') || getClickIdFallback(),
     event_source_url: window.location.href,
     user_agent: navigator.userAgent,
   };
 }
 
+// Só usar um click ID observado na URL, nunca gerar um fbclid fictício.
+let observedClick: { id: string; time: number } | undefined;
+function getClickIdFallback(): string {
+  try {
+    const click = new URLSearchParams(window.location.search).get('fbclid');
+    if (click && /^[A-Za-z0-9_-]{1,400}$/.test(click)) {
+      if (observedClick?.id !== click) observedClick = { id: click, time: Date.now() };
+      sessionStorage.setItem('meta_observed_click', JSON.stringify(observedClick));
+    }
+    const saved = observedClick || JSON.parse(sessionStorage.getItem('meta_observed_click') || 'null');
+    if (saved && typeof saved.id === 'string' && /^[A-Za-z0-9_-]{1,400}$/.test(saved.id) &&
+        Number.isFinite(saved.time) && saved.time > 0 && saved.time <= Date.now() &&
+        Date.now() - saved.time < 90 * 24 * 3600 * 1000) return `fb.1.${saved.time}.${saved.id}`;
+  } catch { /* sem atribuição inventada */ }
+  return '';
+}
 function genEventId(): string {
   return (crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`);
 }
@@ -116,15 +133,22 @@ export function logTrackedEvent(event: string) {
 export function trackEventDual(event: string, params?: Record<string, any>, eventId?: string) {
   const finalEventId = eventId || genEventId();
 
-  // 1. Browser Pixel
+  // Mesmo evento e mesmo ID em ambos os canais; nunca enviar duas vezes ao Pixel.
+  const eventKey = event + ':' + finalEventId;
+  if (sentBrowserEvents.has(eventKey)) return;
+  sentBrowserEvents.add(eventKey);
   if (pixelLoaded && window.fbq) {
-    window.fbq('track', event, params || {}, { eventID: finalEventId });
+    window.fbq('trackSingle', currentPixelId, event, params || {}, { eventID: finalEventId });
   } else {
-    eventQueue.push({ method: 'track', args: [event, params || {}, { eventID: finalEventId }] });
+    eventQueue.push({ method: 'trackSingle', args: [event, params || {}, { eventID: finalEventId }] });
   }
 
   // Registro interno para métricas
   logTrackedEvent(event);
+
+  // Purchase já tem uma única fila CAPI no servidor, após confirmação da NexusPag.
+  // O navegador só envia sua cópia para deduplicação, inclusive após retorno do banco.
+  if (event === 'Purchase') { void initMetaPixel(); return; }
 
   // 2. Server-side CAPI
   // Aguarda a inicialização para evitar perder eventos enquanto o Pixel ID
@@ -142,7 +166,7 @@ export function trackEventDual(event: string, params?: Record<string, any>, even
       const userData: Record<string, string> = {};
       const userAgent = navigator.userAgent;
       const fbp = getCookie('_fbp');
-      const fbc = getCookie('_fbc');
+      const fbc = getCookie('_fbc') || getClickIdFallback();
       if (userAgent) userData.client_user_agent = userAgent;
       if (fbp) userData.fbp = fbp;
       if (fbc) userData.fbc = fbc;
@@ -162,6 +186,7 @@ export function trackEventDual(event: string, params?: Record<string, any>, even
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        keepalive: true,
       });
 
       if (!response.ok) {
@@ -177,6 +202,7 @@ export function trackEventDual(event: string, params?: Record<string, any>, even
 const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'fbclid', 'gclid'];
 
 export function captureUTMs() {
+  getClickIdFallback();
   try {
     const params = new URLSearchParams(window.location.search);
     const stored: Record<string, string> = {};
