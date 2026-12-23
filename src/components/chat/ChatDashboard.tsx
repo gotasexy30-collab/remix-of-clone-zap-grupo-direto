@@ -10,6 +10,14 @@ import { PresselTest } from './PresselTest';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 
+// Apenas para a prévia administrativa: QR de texto simples, sem payload PIX válido.
+const SIMULATED_PREVIEW_PIX = {
+  id: 0,
+  qr_code: 'PIX DEMONSTRATIVO - NAO PAGAVEL',
+  qr_code_base64: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQgAAAEIAQAAAACLjVdSAAABVElEQVR4nO2YSW7EMAwEu4L5/5c7B2o1EMyNYmDNwWMLdWg0xBXry+/nG3CJS1zipcRHkoh3C8nCy0kdpYl+yJKaGYsT4UoVpZl+hBfTEo+TOkoPEFiS7L+JHB0Hic/j2+Ne5OqoQjQ/wgIjGWMtplRRmulHS6IYEYaQrKMKgR9fmD1gqihNJEASoOVa9MJbS2kaAbZkyVFskTmh4zQx4gXjaUL8O09HFQLHg96RtrZM46iK0kQiIoXoTIE2yqTrKEDE/ZD7xXAPoPFaRWluvAhNUyR5xFAVpakEyJFOiehhDHTFlOYQcUsiVOgJ9Y3z/tafMof+iJ/3xcu+HxMx0gm3olNHaeY8N7Zhvby0YpOnowqx7cdG18FCVFF6Yh8Ug74dBfiN+eNBtIza6+4xHceIbT+GwpHZhqTpqEJs+7GRQIzpi6EqSg/0Hwd1XOISl/h/xC+31XUhNlMIiQAAAABJRU5ErkJggg==',
+  simulated: true,
+};
+
 type FunnelPeriod = 'today' | 'yesterday' | '7d' | '30d' | 'all' | 'custom';
 
 const FUNNEL_PERIODS: { key: FunnelPeriod; label: string; short: string }[] = [
@@ -122,7 +130,7 @@ export const ChatDashboard: React.FC = () => {
 
 
   // PIX preview state
-  const [previewPix, setPreviewPix] = useState<{ id: number; qr_code: string; qr_code_base64: string } | null>(null);
+  const [previewPix, setPreviewPix] = useState<{ id: number; qr_code: string; qr_code_base64: string; simulated?: boolean } | null>(SIMULATED_PREVIEW_PIX);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewCity, setPreviewCity] = useState<string>('');
 
@@ -156,7 +164,16 @@ export const ChatDashboard: React.FC = () => {
   const [previewCopied, setPreviewCopied] = useState(false);
   const [previewShowNotPaid, setPreviewShowNotPaid] = useState(false);
 
+  const handleSimulatedPreviewPix = () => {
+    setPreviewError('');
+    setPreviewCopied(false);
+    setPreviewShowNotPaid(false);
+    setPreviewPix(SIMULATED_PREVIEW_PIX);
+  };
+
   const handlePreviewPix = async () => {
+    setPreviewCopied(false);
+    setPreviewShowNotPaid(false);
     setPreviewLoading(true);
     setPreviewError('');
     setPreviewPix(null);
@@ -732,19 +749,28 @@ export const ChatDashboard: React.FC = () => {
 
             {/* Prévia do checkout PIX */}
             <div className="mt-5 pt-5 border-t border-white/5">
-              <div className="flex items-center justify-between mb-3">
+              <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <QrCode size={16} className="text-[#00a884]" />
                   <span className="text-[10px] font-black uppercase text-[#8696a0] tracking-widest">Prévia do Checkout (R$ 1,00)</span>
                 </div>
-                <button
-                  onClick={handlePreviewPix}
-                  disabled={previewLoading}
-                  className="flex items-center gap-1.5 text-[11px] font-bold text-[#00a884] hover:text-[#00c896] disabled:opacity-50"
-                >
-                  {previewLoading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                  {previewPix ? 'Gerar novo' : 'Gerar PIX teste'}
-                </button>
+                <div className="flex items-center flex-wrap gap-3">
+                  <button
+                    onClick={handleSimulatedPreviewPix}
+                    disabled={previewLoading}
+                    className="flex items-center gap-1.5 text-[11px] font-bold text-[#00a884] hover:text-[#00c896] disabled:opacity-50"
+                  >
+                    <RefreshCw size={12} /> PIX simulado
+                  </button>
+                  <button
+                    onClick={handlePreviewPix}
+                    disabled={previewLoading}
+                    className="flex items-center gap-1.5 text-[11px] font-bold text-[#8696a0] hover:text-[#e9edef] disabled:opacity-50"
+                  >
+                    {previewLoading ? <Loader2 size={12} className="animate-spin" /> : <QrCode size={12} />}
+                    Gerar PIX real (teste)
+                  </button>
+                </div>
               </div>
 
               {previewError && (
@@ -756,7 +782,7 @@ export const ChatDashboard: React.FC = () => {
               {!previewPix && !previewLoading && !previewError && (
                 <div className="bg-[#2a3942]/40 border border-dashed border-white/10 rounded-xl p-6 text-center">
                   <QrCode size={32} className="text-[#8696a0]/40 mx-auto mb-2" />
-                  <p className="text-[11px] text-[#8696a0]">Clique em "Gerar PIX teste" para visualizar o QR Code aqui mesmo, sem abrir o chat.</p>
+                  <p className="text-[11px] text-[#8696a0]">Clique em "PIX simulado" para visualizar o QR Code sem gerar cobrança.</p>
                 </div>
               )}
 
@@ -784,7 +810,7 @@ export const ChatDashboard: React.FC = () => {
                         {previewPix.qr_code_base64 && (
                           <img
                             src={previewPix.qr_code_base64}
-                            alt="QR Code PIX"
+                            alt={previewPix.simulated ? "QR Code demonstrativo, não pagável" : "QR Code PIX"}
                             className="w-36 h-36 object-contain"
                           />
                         )}
@@ -835,7 +861,7 @@ export const ChatDashboard: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                  <p className="text-[10px] text-gray-400 italic text-center bg-gray-50 py-2 border-t border-gray-100">⚠️ PIX real de teste — não pague, ou cancele depois no Mercado Pago.</p>
+                  <p className="text-[10px] text-gray-400 italic text-center bg-gray-50 py-2 border-t border-gray-100">{previewPix.simulated ? 'PIX simulado — apenas visualização, sem cobrança real.' : '⚠️ PIX real de teste — não pague.'}</p>
                 </div>
               )}
             </div>
