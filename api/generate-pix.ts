@@ -214,10 +214,52 @@ export default async function handler(req, res) {
       },
       ...(webhookUrl ? { webhook_url: webhookUrl } : {}),
     };
-    const response = await fetch('https://nexuspag.com/api/pix/create', { method: 'POST', headers: { 'x-api-key': NEXUSPAG_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    const responseText = await response.text();
-    let data; try { data = JSON.parse(responseText); } catch { return res.status(502).json({ error: 'Formato inválido retornado. URL Incorreta.', details: responseText.substring(0, 300) }); }
-    if (!response.ok || !data.success) return res.status(response.status || 400).json({ error: data.message || 'Erro recusado pela NexusPag', details: data });
+    // A NexusPag garante idempotência por external_id. Reutilizar exatamente
+    // o mesmo payload evita gerar outra cobrança se a resposta original se perder.
+    const requestBody = JSON.stringify(payload);
+    const createPix = () => fetch('https://nexuspag.com/api/pix/create', {
+      method: 'POST',
+      headers: { 'x-api-key': NEXUSPAG_API_KEY, 'Content-Type': 'application/json' },
+      body: requestBody,
+    });
+    let response = await createPix();
+    let responseText = await response.text();
+    const temporarilyUnavailable = (status: number, headers: Headers, body: string) =>
+      [502, 503, 504].includes(status) &&
+      headers.get('cf-mitigated') !== 'challenge' &&
+      !(/cf-chl-|challenge-platform|just a moment|attention required/i.test(body));
+    if (temporarilyUnavailable(response.status, response.headers, responseText)) {
+      console.warn('[NexusPag PIX] Falha transitória ao gerar cobrança; uma nova tentativa', {
+        upstream_status: response.status,
+        content_type: response.headers.get('content-type'),
+      });
+      await new Promise(resolve => setTimeout(resolve, 700));
+      response = await createPix();
+      responseText = await response.text();
+    }
+    let data;
+    try { data = JSON.parse(responseText); } catch {
+      const upstreamStatus = response.status;
+      console.error('[NexusPag PIX] Resposta não JSON ao gerar cobrança', {
+        upstream_status: upstreamStatus,
+        content_type: response.headers.get('content-type'),
+        provider: response.headers.get('server'),
+      });
+      // Não retornar HTML externo, credenciais ou dados de clientes ao navegador.
+      const unavailable = [502, 503, 504].includes(upstreamStatus);
+      return res.status(502).json({
+        error: unavailable
+          ? 'NexusPag temporariamente indisponível. Tente novamente em instantes.'
+          : 'A NexusPag retornou uma resposta inesperada. Tente novamente ou contate o suporte.',
+        code: 'NEXUSPAG_INVALID_RESPONSE',
+        upstream_status: upstreamStatus,
+      });
+    }
+    if (!response.ok || !data?.success) return res.status(response.status || 400).json({ error: data?.message || 'Erro recusado pela NexusPag', details: data });
+    if (!data.transaction?.id || (!data.transaction?.pix_copia_cola && !data.transaction?.qr_code_base64)) {
+      console.error('[NexusPag PIX] Resposta de sucesso sem identificador ou código PIX');
+      return res.status(502).json({ error: 'NexusPag não retornou os dados completos do PIX. Tente novamente.', code: 'NEXUSPAG_INCOMPLETE_RESPONSE' });
+    }
     const tx = data.transaction;
     return res.status(200).json({ id: tx.id, qr_code: tx.pix_copia_cola || '', qr_code_base64: tx.qr_code_base64 || '', status: tx.status });
   } catch (error) {
