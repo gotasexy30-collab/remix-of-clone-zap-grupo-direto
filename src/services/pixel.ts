@@ -1,5 +1,6 @@
 // Meta Pixel + UTM forwarding service
 import { getSetting } from './settings';
+import { insertTrackedEvent } from './trackingBatch';
 
 declare global {
   interface Window {
@@ -124,13 +125,11 @@ export function logTrackedEvent(event: string) {
         return parts[0] || 'main';
       } catch { return 'main'; }
     })();
-    import('@/integrations/supabase/client').then(({ supabase }) => {
-      supabase.from('tracked_events').insert({ event_name: event, session_id: sessionId, slug }).then(() => {});
-    });
+    void insertTrackedEvent({ event_name: event, session_id: sessionId, slug }).catch(() => {});
   } catch { /* noop */ }
 }
 
-export function trackEventDual(event: string, params?: Record<string, any>, eventId?: string) {
+export function trackEventDual(event: string, params?: Record<string, any>, eventId?: string, logInternal = true) {
   const finalEventId = eventId || genEventId();
 
   // Mesmo evento e mesmo ID em ambos os canais; nunca enviar duas vezes ao Pixel.
@@ -144,7 +143,7 @@ export function trackEventDual(event: string, params?: Record<string, any>, even
   }
 
   // Registro interno para métricas
-  logTrackedEvent(event);
+  if (logInternal) logTrackedEvent(event);
 
   // Purchase já tem uma única fila CAPI no servidor, após confirmação da NexusPag.
   // O navegador só envia sua cópia para deduplicação, inclusive após retorno do banco.

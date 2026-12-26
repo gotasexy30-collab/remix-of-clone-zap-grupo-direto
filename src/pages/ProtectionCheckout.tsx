@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Loader2, LockKeyhole, ShieldCheck } from 'lucide-react';
-import { appendUTMsToUrl, logTrackedEvent } from '../services/pixel';
+import { appendUTMsToUrl, logTrackedEvent, trackEventDual, getMetaTrackingContext } from '../services/pixel';
 import { getPixPollingDelay } from '../services/pixPolling';
 
 
 const PROTECTION_PRICE = 7.90;
+const PROTECTION_META = { value: PROTECTION_PRICE, currency: 'BRL', content_name: 'Proteção do Grupo', content_ids: ['group_protection'] };
 
 type PixData = {
   id: string;
@@ -33,6 +34,7 @@ export default function ProtectionCheckout() {
 
   useEffect(() => {
     logTrackedEvent('ProtectionOfferViewed');
+    if (parentPaymentId && sessionId) trackEventDual('ViewContent', PROTECTION_META, 'protection_view_' + parentPaymentId, false);
     if (!parentPaymentId || !sessionId) {
       setError('Não foi possível localizar o pagamento anterior nesta sessão.');
     }
@@ -86,6 +88,7 @@ export default function ProtectionCheckout() {
         setApproved(true);
         setError('');
         logTrackedEvent('ProtectionPurchaseApproved');
+        trackEventDual('Purchase', PROTECTION_META, 'np_' + id, false);
         await goToDelivery();
       }
     } catch {
@@ -152,12 +155,14 @@ export default function ProtectionCheckout() {
     setCreating(true);
     setError('');
     logTrackedEvent('ProtectionPayClicked');
+    trackEventDual('InitiateCheckout', PROTECTION_META, 'protection_checkout_' + parentPaymentId, false);
     try {
       const response = await fetch('/api/protection-pix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'create',
+          meta: getMetaTrackingContext(),
           parent_payment_id: parentPaymentId,
           session_id: sessionId,
         }),
@@ -173,6 +178,7 @@ export default function ProtectionCheckout() {
         qr_code_base64: String(data.qr_code_base64 || ''),
       });
       logTrackedEvent('ProtectionPixGenerated');
+      trackEventDual('Lead', PROTECTION_META, 'protection_lead_' + String(data.id), false);
     } catch {
       setError('Erro de conexão ao gerar o PIX. Tente novamente.');
     } finally {

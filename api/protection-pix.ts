@@ -1,3 +1,4 @@
+import { sendProtectionPurchase } from '../lib/protectionPurchase.js';
 const API = 'https://nexuspag.com/api/pix/';
 const APPROVED = new Set(['approved','paid','completed','confirmed','success','pago','confirmado','concluido']);
 const PROTECTION_AMOUNT = 7.90;
@@ -94,6 +95,11 @@ export default async function handler(req: any, res: any) {
       }
 
       const status = normalizeStatus(transaction?.status);
+      if (APPROVED.has(status)) {
+        // Falha de tracking nunca bloqueia a confirmação nem a entrega.
+        try { await sendProtectionPurchase(transaction); }
+        catch { console.warn('[Protection PIX] Tracking pendente; webhook pode repetir.'); }
+      }
       return res.status(200).json({ status: APPROVED.has(status) ? 'approved' : (status || 'pending') });
     }
 
@@ -103,7 +109,18 @@ export default async function handler(req: any, res: any) {
     const forwardedProto = String(req.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim();
     const webhookUrl = forwardedHost ? `${forwardedProto}://${forwardedHost}/api/nexuspag-webhook` : undefined;
 
+    const supplied = body?.meta && typeof body.meta === 'object' ? body.meta : {};
+    const meta: Record<string, string> = {};
+    for (const key of ['fbp', 'fbc'] as const) {
+      if (typeof supplied[key] === 'string' && supplied[key]) meta[key] = supplied[key].slice(0, 512);
+    }
+    const ip = String(req.headers?.['x-forwarded-for'] || req.headers?.['x-real-ip'] || '').split(',')[0].trim();
+    const ua = String(req.headers?.['user-agent'] || '');
+    if (ip) meta.client_ip_address = ip.slice(0, 80);
+    if (ua) meta.user_agent = ua.slice(0, 2048);
+    if (req.headers?.referer) meta.event_source_url = String(req.headers.referer).slice(0, 2048);
     const metadata = {
+      meta,
       offer_type: 'group_protection',
       parent_payment_id: parentPaymentId,
       session_id: sessionId,

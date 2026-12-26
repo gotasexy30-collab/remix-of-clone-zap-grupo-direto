@@ -1,4 +1,5 @@
 import { supabase } from "@/integrations/supabase/client";
+import { insertTrackedEvent } from "./trackingBatch";
 
 const getSessionId = () => {
   let sid = sessionStorage.getItem("wa_session_id");
@@ -12,17 +13,7 @@ const getSessionId = () => {
 export const trackEvent = async (eventName: string, slug?: string) => {
   try {
     const sessionId = getSessionId();
-    const { error } = await supabase
-      .from("tracked_events")
-      .insert([
-        {
-          event_name: eventName,
-          session_id: sessionId,
-          slug: slug || "main",
-        },
-      ]);
-    
-    if (error) throw error;
+    await insertTrackedEvent({ event_name: eventName, session_id: sessionId, slug: slug || "main" });
     console.log(`[Track] Evento ${eventName} disparado com sucesso no Supabase.`);
   } catch (error) {
     console.warn(`[Track] Falha no evento ${eventName}:`, error);
