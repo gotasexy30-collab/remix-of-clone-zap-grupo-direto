@@ -5,11 +5,13 @@
 const META_GRAPH_VERSION = 'v25.0';
 const APPROVED = new Set(['paid', 'approved', 'completed', 'confirmed', 'success', 'pago', 'confirmado', 'concluido']);
 
+type PurchaseTable = 'purchases' | 'protection_purchases';
 type Purchase = {
   id: string; mp_payment_id: string; amount: number; status: string;
   approved_at: string | null; session_id: string | null; meta_capi_enqueued_at: string | null;
   meta_capi_sent_at: string | null; meta_capi_next_attempt_at: string | null;
   meta_capi_attempts: number;
+  parent_payment_id?: string;
 };
 const config = () => ({
   url: process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '',
@@ -28,9 +30,9 @@ async function dbRead<T>(url: string, key: string, path: string): Promise<T> {
   if (!r.ok) throw new Error('Falha de leitura do banco na CAPI: ' + r.status);
   return r.json() as Promise<T>;
 }
-async function patchPurchase(id: string, fields: Record<string, unknown>, key: string, url: string, extra = ''): Promise<Purchase[]> {
+async function patchPurchase(id: string, fields: Record<string, unknown>, key: string, url: string, extra = '', table: PurchaseTable = 'purchases'): Promise<Purchase[]> {
   const query = 'id=eq.' + encodeURIComponent(id) + extra;
-  const r = await fetch(endpoint(url, 'purchases', query), {
+  const r = await fetch(endpoint(url, table, query), {
     method: 'PATCH',
     headers: { ...dbHeaders(key), Prefer: 'return=representation' },
     body: JSON.stringify(fields),
@@ -55,7 +57,7 @@ function getSafeMeta(transaction: any): Record<string, any> {
   return { ...wrapper, ...asObject(wrapper.meta) };
 }
 /** Somente uma requisição pode reivindicar cada Purchase a cada intervalo. */
-async function claimPurchase(purchase: Purchase, key: string, url: string): Promise<boolean> {
+async function claimPurchase(purchase: Purchase, key: string, url: string, table: PurchaseTable): Promise<boolean> {
   const now = Date.now();
   if (!purchase.meta_capi_enqueued_at || purchase.meta_capi_sent_at ||
       (purchase.meta_capi_next_attempt_at && Date.parse(purchase.meta_capi_next_attempt_at) > now)) return false;
@@ -69,7 +71,7 @@ async function claimPurchase(purchase: Purchase, key: string, url: string): Prom
     '&meta_capi_attempts=eq.' + attempts +
     (purchase.meta_capi_next_attempt_at
       ? '&meta_capi_next_attempt_at=lte.' + encodeURIComponent(new Date(now).toISOString())
-      : '&meta_capi_next_attempt_at=is.null'));
+      : '&meta_capi_next_attempt_at=is.null'), table);
   return updated.length === 1;
 }
 async function readSetting(url: string, key: string, name: string): Promise<string> {
@@ -78,7 +80,7 @@ async function readSetting(url: string, key: string, name: string): Promise<stri
   return String(rows[0]?.value || '').trim();
 }
 /** Best effort: Meta pode estar indisponível, mas não interfere no pagamento. */
-export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
+export async function deliverMetaPurchase(paymentId: string, table: PurchaseTable = 'purchases'): Promise<boolean> {
   const { url, key, gateway } = config();
   if (!url || !key || !gateway) {
     console.error('[Meta Purchase] Credenciais do servidor ausentes');
@@ -86,15 +88,15 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
   }
   try {
     const rows = await dbRead<Purchase[]>(url, key,
-      'purchases?mp_payment_id=eq.' + encodeURIComponent(paymentId) +
-      '&select=id,mp_payment_id,amount,status,approved_at,session_id,meta_capi_enqueued_at,meta_capi_sent_at,meta_capi_next_attempt_at,meta_capi_attempts&limit=1');
+      table + '?mp_payment_id=eq.' + encodeURIComponent(paymentId) +
+      '&select=id,mp_payment_id,amount,status,approved_at,session_id,meta_capi_enqueued_at,meta_capi_sent_at,meta_capi_next_attempt_at,meta_capi_attempts' + (table === 'protection_purchases' ? ',parent_payment_id' : '') + '&limit=1');
     const purchase = rows[0];
     if (!purchase || purchase.status !== 'approved' || !purchase.meta_capi_enqueued_at || purchase.meta_capi_sent_at) return false;
     const eventTime = transactionTime(purchase.approved_at);
     const ageSeconds = Math.floor(Date.now() / 1000) - eventTime;
     // Meta não aceita eventos com idade superior a sete dias.
     if (ageSeconds > 6 * 24 * 3600 || ageSeconds < -300) return false;
-    if (!await claimPurchase(purchase, key, url)) return false;
+    if (!await claimPurchase(purchase, key, url, table)) return false;
 
     const verified = await fetch('https://nexuspag.com/api/pix/' + encodeURIComponent(paymentId), {
       headers: { 'x-api-key': gateway },
@@ -109,10 +111,15 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
     const externalId = String(transaction?.external_id ?? transaction?.externalId ?? '');
     if (!APPROVED.has(status) || actualId !== paymentId ||
         Math.round(paidAmount * 100) !== Math.round(Number(purchase.amount) * 100) ||
-        Math.round(paidAmount * 100) !== 1990 ||
-        meta?.offer_type === 'group_protection' || meta?.offer_type === 'sorteio_cota' ||
-        externalId.startsWith('protecao-') || externalId.startsWith('sorteio-')) {
-      throw new Error('PIX não corresponde à compra principal confirmada');
+        (table === 'purchases'
+          ? (Math.round(paidAmount * 100) !== 1990 ||
+             meta?.offer_type === 'group_protection' || meta?.offer_type === 'sorteio_cota' ||
+             externalId.startsWith('protecao-') || externalId.startsWith('sorteio-'))
+          : (Math.round(paidAmount * 100) !== 790 ||
+             transaction?.metadata?.offer_type !== 'group_protection' ||
+             String(transaction?.metadata?.parent_payment_id || '') !== purchase.parent_payment_id ||
+             String(transaction?.metadata?.session_id || '') !== purchase.session_id))) {
+      throw new Error('PIX não corresponde à compra confirmada');
     }
 
     const pixelId = await readSetting(url, key, 'meta_pixel_id');
@@ -159,7 +166,7 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
           event_time: eventTime, action_source: 'website',
           event_source_url: String(meta?.event_source_url || ''),
           user_data: userData,
-          custom_data: { value: Number(purchase.amount), currency: 'BRL' },
+          custom_data: { value: Number(purchase.amount), currency: 'BRL', ...(table === 'protection_purchases' ? { content_name: 'Proteção do Grupo', content_ids: ['group_protection'] } : {}) },
         }],
         access_token: token,
       }),
@@ -167,7 +174,7 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
     const responseBody = await response.json().catch(() => ({}));
     if (!response.ok || responseBody?.error || !(Number(responseBody?.events_received) >= 1))
       throw new Error('Meta não aceitou o evento: HTTP ' + response.status);
-    await patchPurchase(purchase.id, { meta_capi_sent_at: new Date().toISOString() }, key, url, '&meta_capi_sent_at=is.null');
+    await patchPurchase(purchase.id, { meta_capi_sent_at: new Date().toISOString() }, key, url, '&meta_capi_sent_at=is.null', table);
     console.info('[Meta Purchase] Evento confirmado', { payment_tail: paymentId.slice(-5), has_event_id: true, user_data_keys: Object.keys(userData) });
     return true;
   } catch (error) {
@@ -179,16 +186,16 @@ export async function deliverMetaPurchase(paymentId: string): Promise<boolean> {
     return false;
   }
 }
-export async function retryPendingMetaPurchases(limit = 15): Promise<{ inspected: number; sent: number }> {
+export async function retryPendingMetaPurchases(limit = 15, table: PurchaseTable = 'purchases'): Promise<{ inspected: number; sent: number }> {
   const { url, key } = config();
   if (!url || !key) throw new Error('Banco não configurado');
   const now = new Date().toISOString();
   const rows = await dbRead<Array<{mp_payment_id: string}>>(url, key,
-    'purchases?select=mp_payment_id&status=eq.approved&meta_capi_sent_at=is.null' +
+    table + '?select=mp_payment_id&status=eq.approved&meta_capi_sent_at=is.null' +
     '&meta_capi_enqueued_at=not.is.null&meta_capi_next_attempt_at=lte.' + encodeURIComponent(now) +
     '&order=meta_capi_next_attempt_at.asc&limit=' + Math.min(30, Math.max(1, limit)));
   let sent = 0;
   // Baixa concorrência, sem alongar demais a execução do Cron gratuito.
-  for (const row of rows) if (await deliverMetaPurchase(row.mp_payment_id)) sent++;
+  for (const row of rows) if (await deliverMetaPurchase(row.mp_payment_id, table)) sent++;
   return { inspected: rows.length, sent };
 }

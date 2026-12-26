@@ -1,4 +1,4 @@
-import { supabase } from '@/integrations/supabase/client';
+import { insertTrackedEvent } from './trackingBatch';
 
 export type TrafficAttribution = {
   source: string;
@@ -84,17 +84,8 @@ export async function captureTrafficAttribution(slug = 'main'): Promise<TrafficA
   const sessionId = getSessionId();
 
   try {
-    const { error } = await supabase.from('tracked_events').insert({
-      event_name: 'TrafficSource:' + attribution.source,
-      session_id: sessionId,
-      slug,
-    });
-
-    if (!error) {
-      sessionStorage.setItem(TRACKED_KEY, '1');
-    } else {
-      console.warn('[Traffic] Falha ao registrar origem:', error);
-    }
+    await insertTrackedEvent({ event_name: 'TrafficSource:' + attribution.source, session_id: sessionId, slug });
+    sessionStorage.setItem(TRACKED_KEY, '1');
   } catch (error) {
     console.warn('[Traffic] Falha ao registrar origem:', error);
   }

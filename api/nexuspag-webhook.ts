@@ -1,3 +1,4 @@
+import { sendProtectionPurchase } from '../lib/protectionPurchase.js';
 import { deliverMetaPurchase } from '../lib/metaPurchase.js';
 // v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
 const META_GRAPH_VERSION = 'v25.0';
@@ -164,10 +165,10 @@ export default async function handler(req: any, res: any) {
     // Verificar também o identificador externo e o registro próprio, pois alguns retornos da NexusPag omitem metadata.
     const externalId = String(transaction?.external_id ?? transaction?.externalId ?? received?.external_id ?? received?.externalId ?? '');
 
-    // A Proteção do Grupo é um upsell pós-compra separado. Nunca registrar esse
-    // PIX de R$ 7,90 na tabela purchases nem disparar o Purchase do acesso base.
+    // A Proteção do Grupo tem sua própria fila CAPI, sem alterar a compra base.
     if (metadata?.offer_type === 'group_protection' || externalId.startsWith('protecao-')) {
-      return res.status(200).json({ ok: true, status: 'approved', recorded: false, offer: 'group_protection' });
+      const recorded = await sendProtectionPurchase(transaction);
+      return res.status(200).json({ ok: true, status: 'approved', recorded, offer: 'group_protection' });
     }
 
     const dbForOffer = getBackendConfig();

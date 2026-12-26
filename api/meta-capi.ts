@@ -76,7 +76,9 @@ async function getConfiguredPixelId(): Promise<string | null> {
   }
 }
 
+let tokenCache: { value: string; expiresAt: number } | null = null;
 async function getCapiTokenFromDb(): Promise<string | null> {
+  if (tokenCache && tokenCache.expiresAt > Date.now()) return tokenCache.value;
   const admin = createSupabaseAdmin();
   if (!admin) return null;
   try {
@@ -86,7 +88,9 @@ async function getCapiTokenFromDb(): Promise<string | null> {
       .eq('key', 'meta_capi_token')
       .maybeSingle();
     if (error) throw error;
-    return data?.value || null;
+    const value = data?.value || null;
+    if (value) tokenCache = { value, expiresAt: Date.now() + 30_000 };
+    return value;
   } catch {
     return null;
   }

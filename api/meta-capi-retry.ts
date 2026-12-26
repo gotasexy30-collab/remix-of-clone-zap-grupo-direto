@@ -11,7 +11,11 @@ export default async function handler(req: any, res: any) {
   }
   try {
     const result = await retryPendingMetaPurchases(20);
-    return res.status(200).json({ ok: true, ...result });
+    // Fila independente: falha da segunda oferta não invalida o resultado da principal.
+    let protection = { inspected: 0, sent: 0 };
+    try { protection = await retryPendingMetaPurchases(5, 'protection_purchases'); }
+    catch { console.warn('[Meta CAPI Retry] Fila da proteção indisponível.'); }
+    return res.status(200).json({ ok: true, ...result, protection });
   } catch (error) {
     console.error('[Meta CAPI Retry] Não foi possível executar a fila:', error instanceof Error ? error.message : 'erro');
     return res.status(500).json({ error: 'Falha ao processar fila de eventos' });
