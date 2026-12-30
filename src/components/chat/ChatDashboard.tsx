@@ -183,9 +183,6 @@ export const ChatDashboard: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
           amount: 1.00, // Preço teste 1 real
-          name: 'Preview Dashboard',
-          cpf: '00000000000',
-          email: 'admin@dashboard.com',
           description: 'PREVIEW Dashboard' 
         }),
       });
@@ -755,6 +752,9 @@ export const ChatDashboard: React.FC = () => {
                   <span className="text-[10px] font-black uppercase text-[#8696a0] tracking-widest">Prévia do Checkout (R$ 1,00)</span>
                 </div>
                 <div className="flex items-center flex-wrap gap-3">
+                  <a href="/?gateway_test=onix" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 text-[11px] font-bold text-[#00a884] hover:text-[#00c896]">
+                    <QrCode size={12} /> Testar Onix (duas ofertas)
+                  </a>
                   <button
                     onClick={handleSimulatedPreviewPix}
                     disabled={previewLoading}

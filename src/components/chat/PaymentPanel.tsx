@@ -140,14 +140,19 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
     setPixLoading(true);
     setPixError('');
     try {
+      const adminTest = new URLSearchParams(window.location.search).get('gateway_test') === 'onix';
+      const headers: Record<string,string> = { 'Content-Type': 'application/json' };
+      if (adminTest) {
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) { setPixError('Faça login no painel administrativo para testar a Onix.'); return; }
+        headers.Authorization = 'Bearer ' + session.access_token;
+      }
       const response = await fetch('/api/generate-pix', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           amount: PLAN_PRICE,
-          name: 'Cliente VIP',
-          cpf: '00000000000',
-          email: 'cliente@exemplo.com',
+          ...(adminTest ? { gateway_test: 'onix' } : {}),
           description: `Clube Secreto - ${userCity || 'VIP'}`,
           metadata: {
             session_id: sessionStorage.getItem('wa_session_id') || '',
@@ -205,7 +210,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
 
   // A checagem automática e o botão "Já paguei" compartilham uma requisição em andamento.
   // Isso evita duas consultas simultâneas ao mesmo PIX.
-  const requestPaymentStatus = async (): Promise<{ status?: string }> => {
+  const requestPaymentStatus = async (manual = false): Promise<{ status?: string }> => {
     if (!pix?.id) throw new Error('PIX não gerado.');
     if (statusRequestRef.current) return statusRequestRef.current;
 
@@ -214,7 +219,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
       const response = await fetch('/api/generate-pix', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'check_status', id: pix.id, session_id: sessionId, amount: PLAN_PRICE }),
+        body: JSON.stringify({ action: 'check_status', id: pix.id, session_id: sessionId, amount: PLAN_PRICE, ...(manual && pix.id.startsWith('onix_') ? { manual: true } : {}) }),
       });
       if (!response.ok) throw new Error('Não foi possível consultar o status do PIX.');
       return response.json() as Promise<{ status?: string }>;
@@ -257,7 +262,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
       if (!active || document.hidden || paymentHandledRef.current) return;
       const elapsed = Date.now() - startedAt;
       if (elapsed >= MAX_POLL_MS) return;
-      const delay = Math.min(getPixPollingDelay(elapsed), MAX_POLL_MS - elapsed);
+      const delay = Math.min(getPixPollingDelay(elapsed, pix.id), MAX_POLL_MS - elapsed);
       clearScheduledPoll();
       pollRef.current = setTimeout(() => {
         pollRef.current = null;
@@ -334,7 +339,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
     setNotPaidMsg('');
     logTrackedEvent('AlreadyPaid');
     try {
-      const data = await requestPaymentStatus();
+      const data = await requestPaymentStatus(true);
 
       if (isApprovedStatus(data?.status)) {
         markApproved();

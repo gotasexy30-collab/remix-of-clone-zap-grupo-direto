@@ -1,3 +1,5 @@
+import { isOnixPaymentId } from '../lib/onixPayments.js';
+import { approvedOnixMain } from '../lib/onixOrders.js';
 // A URL de entrega é lida somente no servidor, depois de validar a compra.
 // Não expor pix_success_url ou payment_redirect_link ao navegador antes do pagamento.
 const APPROVED = new Set(['approved', 'paid', 'completed', 'confirmed', 'success', 'pago', 'confirmado', 'concluido']);
@@ -7,6 +9,7 @@ function normalized(value: unknown): string {
 }
 
 async function verifiedPurchase(paymentId: string, sessionId: string): Promise<boolean> {
+  if (isOnixPaymentId(paymentId)) return approvedOnixMain(paymentId,sessionId);
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const nexusKey = process.env.NEXUSPAG_API_KEY;

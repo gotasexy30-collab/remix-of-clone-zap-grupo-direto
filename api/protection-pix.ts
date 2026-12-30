@@ -1,3 +1,6 @@
+import { isOnixPaymentId, OnixError } from '../lib/onixPayments.js';
+import { createStoredOnixPix, getOnixStatus, sanitizeOnixMeta, onixErrorResponse } from '../lib/onixOrders.js';
+import { deliverMetaPurchase } from '../lib/metaPurchase.js';
 import { sendProtectionPurchase } from '../lib/protectionPurchase.js';
 const API = 'https://nexuspag.com/api/pix/';
 const APPROVED = new Set(['approved','paid','completed','confirmed','success','pago','confirmado','concluido']);
@@ -55,9 +58,6 @@ export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método não permitido.' });
 
   try {
-    const apiKey = process.env.NEXUSPAG_API_KEY;
-    if (!apiKey) return res.status(503).json({ error: 'Pagamento indisponível no momento.' });
-
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : (req.body || {});
     const action = String(body.action || '');
     const sessionId = String(body.session_id || '');
@@ -67,6 +67,21 @@ export default async function handler(req: any, res: any) {
       return res.status(400).json({ error: 'Sessão ou pagamento anterior ausente.' });
     }
 
+    // A second offer follows the original gateway, even after switching global mode.
+    if (isOnixPaymentId(parentPaymentId) || isOnixPaymentId(body.id)) {
+      try {
+        if (!isOnixPaymentId(parentPaymentId)) throw new OnixError('ONIX_PARENT_NOT_APPROVED',403);
+        if (action === 'check_status') {
+          const result = await getOnixStatus(String(body.id || ''),sessionId,'group_protection',parentPaymentId,body.manual === true);
+          if (result.reconciled) await deliverMetaPurchase(String(body.id),'protection_purchases');
+          return res.status(200).json({status:result.status});
+        }
+        if (action !== 'create') throw new OnixError('ONIX_INVALID_ACTION',400);
+        return res.status(200).json(await createStoredOnixPix('group_protection',sessionId,parentPaymentId,sanitizeOnixMeta(req,body.meta)));
+      } catch (error) { return onixErrorResponse(error,res); }
+    }
+    const apiKey = process.env.NEXUSPAG_API_KEY;
+    if (!apiKey) return res.status(503).json({ error: 'Pagamento indisponível no momento.' });
     if (!await approvedOriginalPayment(parentPaymentId, sessionId, apiKey)) {
       return res.status(403).json({ error: 'Não foi possível confirmar o pagamento anterior nesta sessão.' });
     }

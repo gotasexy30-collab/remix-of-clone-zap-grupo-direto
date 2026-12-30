@@ -1,3 +1,5 @@
+import { isOnixPaymentId } from './onixPayments.js';
+import { onixVerifiedTransaction } from './onixOrders.js';
 /** Envio seguro e recuperável de Purchase à Meta.
  * A única fonte de verdade da venda é public.purchases.
  * Nenhuma resposta deste módulo decide se o cliente pode receber o produto.
@@ -82,7 +84,7 @@ async function readSetting(url: string, key: string, name: string): Promise<stri
 /** Best effort: Meta pode estar indisponível, mas não interfere no pagamento. */
 export async function deliverMetaPurchase(paymentId: string, table: PurchaseTable = 'purchases'): Promise<boolean> {
   const { url, key, gateway } = config();
-  if (!url || !key || !gateway) {
+  if (!url || !key || (!isOnixPaymentId(paymentId) && !gateway)) {
     console.error('[Meta Purchase] Credenciais do servidor ausentes');
     return false;
   }
@@ -98,12 +100,22 @@ export async function deliverMetaPurchase(paymentId: string, table: PurchaseTabl
     if (ageSeconds > 6 * 24 * 3600 || ageSeconds < -300) return false;
     if (!await claimPurchase(purchase, key, url, table)) return false;
 
-    const verified = await fetch('https://nexuspag.com/api/pix/' + encodeURIComponent(paymentId), {
-      headers: { 'x-api-key': gateway },
-    });
-    if (!verified.ok) throw new Error('Falha ao reconfirmar PIX: ' + verified.status);
-    const json = await verified.json();
-    const transaction = json?.transaction ?? json?.data?.transaction ?? json?.data ?? json;
+    let transaction: any;
+    if (isOnixPaymentId(paymentId)) {
+      // Strict webhook + private DB row; never poll Onix or reuse its generic client fields.
+      transaction = await onixVerifiedTransaction(paymentId);
+      if (!transaction || transaction.metadata?.session_id !== purchase.session_id ||
+          Date.parse(transaction.paid_at) !== Date.parse(purchase.approved_at || '')) {
+        throw new Error('PIX Onix não corresponde ao registro confirmado');
+      }
+    } else {
+      const verified = await fetch('https://nexuspag.com/api/pix/' + encodeURIComponent(paymentId), {
+        headers: { 'x-api-key': gateway },
+      });
+      if (!verified.ok) throw new Error('Falha ao reconfirmar PIX: ' + verified.status);
+      const json = await verified.json();
+      transaction = json?.transaction ?? json?.data?.transaction ?? json?.data ?? json;
+    }
     const status = String(transaction?.status || '').toLowerCase().trim();
     const actualId = String(transaction?.id ?? transaction?.uuid ?? transaction?.transaction_id ?? transaction?.txid ?? '');
     const paidAmount = Number(transaction?.amount ?? transaction?.transaction_amount ?? transaction?.value);

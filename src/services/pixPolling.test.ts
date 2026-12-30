@@ -17,3 +17,10 @@ describe('getPixPollingDelay', () => {
     expect(getPixPollingDelay(720_000)).toBe(10_000);
   });
 });
+
+it('reduz consultas ao banco para Onix sem alterar Nexus', () => {
+  expect(getPixPollingDelay(0,'onix_tx')).toBe(6000);
+  expect(getPixPollingDelay(60000,'onix_tx')).toBe(12000);
+  expect(getPixPollingDelay(180000,'onix_tx')).toBe(20000);
+  expect(getPixPollingDelay(0,'nexus-tx')).toBe(3000);
+});

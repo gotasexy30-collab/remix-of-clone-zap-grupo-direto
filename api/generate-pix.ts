@@ -1,3 +1,5 @@
+import { getOnixMode, isOnixPaymentId, OnixError } from '../lib/onixPayments.js';
+import { authorizeOnixTest, createStoredOnixPix, getOnixStatus, sanitizeOnixMeta, onixErrorResponse } from '../lib/onixOrders.js';
 import { deliverMetaPurchase } from '../lib/metaPurchase.js';
 // v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
 const META_GRAPH_VERSION = 'v25.0';
@@ -127,10 +129,27 @@ export default async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Headers', 'X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, x-api-key');
   if (req.method === 'OPTIONS') return res.status(200).end();
   try {
-    const NEXUSPAG_API_KEY = process.env.NEXUSPAG_API_KEY;
-    if (!NEXUSPAG_API_KEY) return res.status(500).json({ error: 'Erro no Servidor: NEXUSPAG_API_KEY não encontrada.' });
     const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
     const amount = body?.amount || 19.90;
+    const onixStatus = body?.action === 'check_status' && isOnixPaymentId(body?.id);
+    // Explicit, authenticated admin test; regular visitors continue on Nexus unless mode=live.
+    const onixTest = body?.gateway_test === 'onix' && body?.action !== 'check_status';
+    const onixLive = getOnixMode() === 'live' && body?.action !== 'check_status' && (Boolean(body?.metadata?.session_id) || Number(amount) === 19.90);
+    if (onixStatus || onixTest || onixLive) {
+      res.setHeader('Cache-Control','no-store');
+      try {
+        if (onixStatus) {
+          const result = await getOnixStatus(String(body.id), String(body.session_id || ''), 'main','',body.manual === true);
+          if (result.reconciled) await deliverMetaPurchase(String(body.id));
+          return res.status(200).json({status:result.status});
+        }
+        if (onixTest && !await authorizeOnixTest(req)) throw new OnixError('ONIX_TEST_NOT_AUTHORIZED',403);
+        if (Number(amount) !== 19.90) throw new OnixError('ONIX_INVALID_AMOUNT',400);
+        return res.status(200).json(await createStoredOnixPix('main',String(body?.metadata?.session_id || ''),'',sanitizeOnixMeta(req,body?.metadata?.meta)));
+      } catch (error) { return onixErrorResponse(error,res); }
+    }
+    const NEXUSPAG_API_KEY = process.env.NEXUSPAG_API_KEY;
+    if (!NEXUSPAG_API_KEY) return res.status(500).json({ error: 'Erro no Servidor: NEXUSPAG_API_KEY não encontrada.' });
 
     if (body?.action === 'check_status') {
       const id = String(body?.id || '');

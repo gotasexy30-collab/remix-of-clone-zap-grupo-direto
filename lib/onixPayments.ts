@@ -1,0 +1,133 @@
+// Server-only Onix adapter. Never use the placeholders for advertising or identity.
+// Official contract: https://app.onixpayments.com.br/docs/v1/llms-full.txt
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+const API = 'https://app.onixpayments.com.br/api/v1/gateway';
+export const ONIX_AMOUNTS = { main: 19.90, group_protection: 7.90 } as const;
+export type OnixOffer = keyof typeof ONIX_AMOUNTS;
+export type OnixOrder = { identifier: string; offer: OnixOffer; sessionId: string; parentPaymentId?: string };
+export type OnixCreated = { paymentId: string; identifier: string; code: string; expiresAt?: string; tokenHash: string };
+export type OnixStored = OnixOrder & { paymentId: string; tokenHash: string };
+export type OnixPaid = { paymentId: string; identifier: string; offer: OnixOffer; amount: number; approvedAt: string };
+
+export class OnixError extends Error {
+  constructor(public readonly code: string, public readonly status = 400) {
+    super(code);
+    this.name = 'OnixError';
+  }
+}
+const idPattern = /^[A-Za-z0-9_-]{1,120}$/;
+const money = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 100) : NaN;
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+function requireId(value: unknown): string {
+  if (typeof value !== 'string' || !idPattern.test(value)) throw new OnixError('INVALID_ID');
+  return value;
+}
+function assertOrder(order: OnixOrder) {
+  requireId(order.identifier);
+  if (!Object.prototype.hasOwnProperty.call(ONIX_AMOUNTS, order.offer) || !/^[A-Za-z0-9_-]{1,200}$/.test(order.sessionId)) {
+    throw new OnixError('INVALID_ORDER');
+  }
+  if (order.offer === 'group_protection') { if (!/^onix_[A-Za-z0-9_-]{1,120}$/.test(order.parentPaymentId || '')) throw new OnixError('INVALID_PARENT'); }
+  else if (order.parentPaymentId) throw new OnixError('INVALID_PARENT');
+}
+// The merchant confirmed that Onix accepts generic client name/email.
+// Reserved example domain (no genuine buyer identity or real contact).
+// Do not accept a client object from the frontend: CPF, phone and document are never sent.
+const ONIX_CLIENT = Object.freeze({ name: 'Comprador não identificado', email: 'nao-identificado@example.com' });
+export function isOnixPaymentId(id: unknown): id is string {
+  return typeof id === 'string' && /^onix_[A-Za-z0-9_-]{1,120}$/.test(id);
+}
+export function getOnixMode(): 'disabled' | 'test' | 'live' {
+  const mode = process.env.ONIX_MODE;
+  return mode === 'live' || mode === 'test' ? mode : 'disabled';
+}
+function credentials() {
+  const publicKey = process.env.ONIX_PUBLIC_KEY?.trim();
+  const secretKey = process.env.ONIX_SECRET_KEY?.trim();
+  if (!publicKey || !secretKey) throw new OnixError('ONIX_NOT_CONFIGURED', 503);
+  return { 'x-public-key': publicKey, 'x-secret-key': secretKey };
+}
+function callbackUrl(): string {
+  // Fixed, operator-configured URI; never derived from an untrusted browser Host.
+  let url: URL;
+  try { url = new URL(process.env.ONIX_CALLBACK_URL || ''); }
+  catch { throw new OnixError('ONIX_CALLBACK_NOT_CONFIGURED', 503); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.pathname !== '/api/onix-webhook') {
+    throw new OnixError('INVALID_CALLBACK', 503);
+  }
+  return url.href;
+}
+async function call(path: string, body?: object) {
+  const headers = { ...credentials(), Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) };
+  let response: Response;
+  try {
+    response = await fetch(API + path, {
+      method: body ? 'POST' : 'GET', headers, ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(12_000), redirect: 'error', cache: 'no-store',
+    });
+  } catch {
+    // Unknown outcome on a creation: caller must reconcile the SAME identifier.
+    // Do not retry blindly or switch provider and create a duplicate charge.
+    throw new OnixError('ONIX_REQUEST_UNCERTAIN', 502);
+  }
+  if (!response.ok) {
+    throw new OnixError(response.status === 429 ? 'ONIX_RATE_LIMITED' : [400,401,403,422].includes(response.status) ? 'ONIX_REQUEST_REJECTED' : 'ONIX_REQUEST_UNCERTAIN', response.status === 429 ? 429 : 502);
+  }
+  const data: unknown = await response.json().catch(() => null);
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new OnixError('ONIX_INVALID_RESPONSE', 502);
+  return data as Record<string, any>;
+}
+export function assertOnixConfigured() { credentials(); callbackUrl(); }
+export async function createOnixPix(order: OnixOrder): Promise<OnixCreated> {
+  assertOrder(order);
+  const data = await call('/pix/receive', {
+    identifier: order.identifier, amount: ONIX_AMOUNTS[order.offer], client: ONIX_CLIENT,
+    products: [{ id: order.offer, name: order.offer === 'main' ? 'Acesso ao grupo' : 'Proteção do Grupo', quantity: 1, price: ONIX_AMOUNTS[order.offer], physical: false }],
+    callbackUrl: callbackUrl(), isStrictWebhookToken: true,
+  });
+  // OK means PIX created, not paid. Only the verified paid event releases access.
+  if (!['OK', 'PENDING'].includes(data.status) ||
+      (data.transactionStatus != null && data.transactionStatus !== 'PENDING') ||
+      typeof data.transactionId !== 'string' || !idPattern.test(data.transactionId) ||
+      typeof data.pix?.code !== 'string' || !data.pix.code.trim() || data.pix.code.length > 4096 ||
+      typeof data.webhookToken !== 'string' || !data.webhookToken || data.webhookToken.length > 1024) {
+    throw new OnixError('ONIX_INCOMPLETE_PIX', 502);
+  }
+  // base64 was deprecated. The future checkout must render QR locally from code.
+  return {
+    paymentId: 'onix_' + data.transactionId, identifier: order.identifier,
+    code: data.pix.code, tokenHash: digest(data.webhookToken),
+    ...(typeof data.pix.expiresAt === 'string' && Number.isFinite(Date.parse(data.pix.expiresAt)) ? { expiresAt: data.pix.expiresAt } : {}),
+  };
+}
+// Validate a notification before any write. Event creation is never payment approval.
+export function verifyOnixToken(payload: any, stored: OnixStored) {
+  assertOrder(stored);
+  if (!/^onix_[A-Za-z0-9_-]{1,120}$/.test(stored.paymentId) || !/^[a-f0-9]{64}$/.test(stored.tokenHash) ||
+      typeof payload?.token !== 'string' || !payload.token || payload.token.length > 1024 ||
+      !timingSafeEqual(Buffer.from(digest(payload.token), 'hex'), Buffer.from(stored.tokenHash, 'hex'))) {
+    throw new OnixError('INVALID_WEBHOOK_TOKEN', 401);
+  }
+}
+export function verifyOnixPaidEvent(payload: any, stored: OnixStored): OnixPaid | null {
+  verifyOnixToken(payload, stored);
+  if (payload.event !== 'TRANSACTION_PAID') return null;
+  const tx = payload.transaction;
+  if (!tx || 'onix_' + tx.id !== stored.paymentId || tx.identifier !== stored.identifier ||
+      tx.status !== 'COMPLETED' || tx.paymentMethod !== 'PIX' || tx.currency !== 'BRL' ||
+      tx.originalCurrency !== 'BRL' || money(tx.amount) !== money(ONIX_AMOUNTS[stored.offer]) ||
+      money(tx.originalAmount) !== money(ONIX_AMOUNTS[stored.offer])) {
+    throw new OnixError('WEBHOOK_ORDER_MISMATCH', 409);
+  }
+  const when = Date.parse(tx.payedAt);
+  if (!Number.isFinite(when) || when <= 0 || when > Date.now() + 300_000) throw new OnixError('INVALID_PAYMENT_TIME', 409);
+  return { paymentId: stored.paymentId, identifier: stored.identifier, offer: stored.offer, amount: ONIX_AMOUNTS[stored.offer], approvedAt: new Date(when).toISOString() };
+}
+// Only for manual reconciliation (after >5 min); never invoke from status polling.
+export async function queryOnixTransaction(identifier: string) {
+  requireId(identifier);
+  const result = await call('/transactions?clientIdentifier=' + encodeURIComponent(identifier));
+  if (result.clientIdentifier !== identifier || !idPattern.test(String(result.id || ''))) throw new OnixError('ONIX_ORDER_MISMATCH', 409);
+  return result;
+}

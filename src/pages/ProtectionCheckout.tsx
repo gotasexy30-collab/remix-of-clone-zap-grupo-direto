@@ -64,7 +64,7 @@ export default function ProtectionCheckout() {
     }
   };
 
-  const checkStatus = async (id: string) => {
+  const checkStatus = async (id: string, manual = false) => {
     if (pollInFlightRef.current || pollConfirmedRef.current) return;
     pollInFlightRef.current = true;
     try {
@@ -76,6 +76,7 @@ export default function ProtectionCheckout() {
           id,
           parent_payment_id: parentPaymentId,
           session_id: sessionId,
+          ...(manual && id.startsWith('onix_') ? { manual:true } : {}),
         }),
       });
       const data = await response.json();
@@ -112,7 +113,8 @@ export default function ProtectionCheckout() {
       }
     };
 
-    const checkWhenVisible = async () => {
+    const checkWhenVisible = async (force = false) => {
+      if (!force && pix.id.startsWith('onix_') && Date.now() - startedAt >= 12 * 60_000) return;
       if (!active || document.hidden || checkingStatus || pollConfirmedRef.current) return;
       checkingStatus = true;
       clearScheduledPoll();
@@ -120,9 +122,9 @@ export default function ProtectionCheckout() {
         await checkStatus(pix.id);
       } finally {
         checkingStatus = false;
-        // Mantém a consulta após 12 minutos, como antes; sem limitar o acesso à proteção.
-        if (active && !document.hidden && !pollConfirmedRef.current) {
-          const delay = getPixPollingDelay(Date.now() - startedAt);
+        // Nexus conserva a consulta anterior; Onix limita o ciclo e oferece verificação manual.
+        if (active && !document.hidden && !pollConfirmedRef.current && (!pix.id.startsWith('onix_') || Date.now() - startedAt < 12 * 60_000)) {
+          const delay = getPixPollingDelay(Date.now() - startedAt, pix.id);
           pollRef.current = window.setTimeout(() => {
             pollRef.current = null;
             void checkWhenVisible();
@@ -137,7 +139,7 @@ export default function ProtectionCheckout() {
       } else {
         // Retornou do aplicativo do banco: confirma imediatamente.
         clearScheduledPoll();
-        void checkWhenVisible();
+        void checkWhenVisible(true);
       }
     };
 
@@ -261,6 +263,7 @@ export default function ProtectionCheckout() {
             <div className="mt-2 flex items-center justify-center gap-2 text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2 text-xs font-medium">
               <Loader2 size={14} className="animate-spin" /> Aguardando confirmação...
             </div>
+            {pix.id.startsWith('onix_') && <button type="button" className="w-full mt-2 text-sm font-bold text-green-700" onClick={() => void checkStatus(pix.id,true)}>Já paguei · verificar</button>}
           </div>
         )}
 
