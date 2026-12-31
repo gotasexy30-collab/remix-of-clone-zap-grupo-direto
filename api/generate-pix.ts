@@ -1,4 +1,4 @@
-import { getOnixMode, isOnixPaymentId, OnixError } from '../lib/onixPayments.js';
+import { getOnixMode, isOnixPaymentId, OnixError, assertOnixTransactionPermission } from '../lib/onixPayments.js';
 import { authorizeOnixTest, createStoredOnixPix, getOnixStatus, sanitizeOnixMeta, onixErrorResponse } from '../lib/onixOrders.js';
 import { deliverMetaPurchase } from '../lib/metaPurchase.js';
 // v25.0 permanece suportada até julho de 2028; usar versão fixada evita mudanças inesperadas.
@@ -137,16 +137,21 @@ export default async function handler(req, res) {
     const onixLive = getOnixMode() === 'live' && body?.action !== 'check_status' && (Boolean(body?.metadata?.session_id) || Number(amount) === 19.90);
     if (onixStatus || onixTest || onixLive) {
       res.setHeader('Cache-Control','no-store');
+      let authorizedTest = false;
       try {
         if (onixStatus) {
           const result = await getOnixStatus(String(body.id), String(body.session_id || ''), 'main','',body.manual === true);
           if (result.reconciled) await deliverMetaPurchase(String(body.id));
           return res.status(200).json({status:result.status});
         }
-        if (onixTest && !await authorizeOnixTest(req)) throw new OnixError('ONIX_TEST_NOT_AUTHORIZED',403);
+        if (onixTest) {
+          authorizedTest = await authorizeOnixTest(req);
+          if (!authorizedTest) throw new OnixError('ONIX_TEST_NOT_AUTHORIZED',403);
+        }
         if (Number(amount) !== 19.90) throw new OnixError('ONIX_INVALID_AMOUNT',400);
+        if (authorizedTest) await assertOnixTransactionPermission();
         return res.status(200).json(await createStoredOnixPix('main',String(body?.metadata?.session_id || ''),'',sanitizeOnixMeta(req,body?.metadata?.meta)));
-      } catch (error) { return onixErrorResponse(error,res); }
+      } catch (error) { return onixErrorResponse(error,res,authorizedTest); }
     }
     const NEXUSPAG_API_KEY = process.env.NEXUSPAG_API_KEY;
     if (!NEXUSPAG_API_KEY) return res.status(500).json({ error: 'Erro no Servidor: NEXUSPAG_API_KEY não encontrada.' });

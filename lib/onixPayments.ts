@@ -11,7 +11,7 @@ export type OnixStored = OnixOrder & { paymentId: string; tokenHash: string };
 export type OnixPaid = { paymentId: string; identifier: string; offer: OnixOffer; amount: number; approvedAt: string };
 
 export class OnixError extends Error {
-  constructor(public readonly code: string, public readonly status = 400) {
+  constructor(public readonly code: string, public readonly status = 400, public readonly diagnostic?: string) {
     super(code);
     this.name = 'OnixError';
   }
@@ -58,6 +58,35 @@ function callbackUrl(): string {
   }
   return url.href;
 }
+// Only fixed, allowlisted diagnostics are ever logged or returned; no upstream raw body.
+const knownProviderCodes = new Set([
+  'GATEWAY_UNAUTHORIZED', 'GATEWAY_INVALID_CREDENTIALS', 'GATEWAY_NO_CREDENTIALS',
+  'GATEWAY_COMPANY_NOT_FOUND', 'GATEWAY_PERMISSION_DENIED', 'GATEWAY_FAILED_PRECONDITION',
+  'GATEWAY_INVALID_ARGUMENT', 'GATEWAY_INVALID_DATA', 'GATEWAY_NO_BODY', 'GATEWAY_OUT_OF_RANGE',
+  'GATEWAY_TRANSACTION_DENIED', 'GATEWAY_TRANSACTION_NOT_FOUND', 'GATEWAY_ROUTE_NOT_FOUND',
+  'GATEWAY_INTERNAL_SERVER_ERROR', 'GATEWAY_UNAVAILABLE', 'GATEWAY_UNAUTHENTICATED',
+  'GATEWAY_ABORTED', 'GATEWAY_INTERNAL', 'NOT_FOUND',
+]);
+async function rejectionDiagnostic(response: Response, endpoint: string) {
+  const result: any = await response.json().catch(() => null);
+  const providerCode = knownProviderCodes.has(result?.errorCode) ? result.errorCode : 'UNSPECIFIED';
+  // Search for known categories only; never log the searched strings or arbitrary values.
+  const details = JSON.stringify({message: result?.message, details: result?.details, errorDescription:result?.errorDescription})
+    .slice(0, 12000).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const reason =
+    /conta.{0,25}(desativad|inativ|nao esta ativ)|produtor.{0,25}(inativ|nao esta ativ|desativad)/.test(details) ? 'ACCOUNT_INACTIVE' :
+    /expirad|expired/.test(details) && /credencial|chave|key/.test(details) ? 'KEY_EXPIRED' :
+    /telefone|phone|celular/.test(details) ? 'PHONE_REQUIRED_OR_INVALID' :
+    /document|\bcpf\b|\bcnpj\b/.test(details) ? 'DOCUMENT_REQUIRED_OR_INVALID' :
+    /e-?mail/.test(details) ? 'EMAIL_REQUIRED_OR_INVALID' :
+    /callback|webhook/.test(details) ? 'CALLBACK_REJECTED' :
+    /localiza|location|geogra|pais|country/.test(details) ? 'LOCATION_RESTRICTED' :
+    providerCode === 'GATEWAY_PERMISSION_DENIED' ? 'PERMISSION_DENIED' :
+    [401,403].includes(response.status) ? 'AUTH_OR_PERMISSION' : 'UNSPECIFIED';
+  const diagnostic = 'HTTP ' + response.status + ' / ' + providerCode + ' / ' + reason;
+  console.warn('[Onix] upstream', endpoint, diagnostic);
+  return diagnostic;
+}
 async function call(path: string, body?: object) {
   const headers = { ...credentials(), Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) };
   let response: Response;
@@ -72,13 +101,25 @@ async function call(path: string, body?: object) {
     throw new OnixError('ONIX_REQUEST_UNCERTAIN', 502);
   }
   if (!response.ok) {
-    throw new OnixError(response.status === 429 ? 'ONIX_RATE_LIMITED' : [400,401,403,422].includes(response.status) ? 'ONIX_REQUEST_REJECTED' : 'ONIX_REQUEST_UNCERTAIN', response.status === 429 ? 429 : 502);
+    const diagnostic = await rejectionDiagnostic(response, path.split('?')[0]);
+    throw new OnixError(response.status === 429 ? 'ONIX_RATE_LIMITED' : [400,401,403,422].includes(response.status) ? 'ONIX_REQUEST_REJECTED' : 'ONIX_REQUEST_UNCERTAIN', response.status === 429 ? 429 : 502, diagnostic);
   }
   const data: unknown = await response.json().catch(() => null);
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new OnixError('ONIX_INVALID_RESPONSE', 502);
   return data as Record<string, any>;
 }
 export function assertOnixConfigured() { credentials(); callbackUrl(); }
+// Admin test only: no transaction or balance access, and no call on public checkout.
+export async function assertOnixTransactionPermission() {
+  const data = await call('/producer/credentials');
+  if (data.grantAllPermissions !== true && (!Array.isArray(data.permissions) || !data.permissions.includes('PRODUCER_TRANSACTIONS'))) {
+    throw new OnixError('ONIX_PERMISSION_MISSING', 403, 'PERMISSION_TRANSACTIONS_REQUIRED');
+  }
+  if (data.expiresAt && Number.isFinite(Date.parse(data.expiresAt)) && Date.parse(data.expiresAt) <= Date.now()) {
+    throw new OnixError('ONIX_KEY_EXPIRED', 403, 'KEY_EXPIRED');
+  }
+}
+
 export async function createOnixPix(order: OnixOrder): Promise<OnixCreated> {
   assertOrder(order);
   const data = await call('/pix/receive', {

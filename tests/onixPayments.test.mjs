@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createOnixPix, verifyOnixPaidEvent, queryOnixTransaction, getOnixMode, ONIX_AMOUNTS } from '../lib/onixPayments.ts';
+import { createOnixPix, verifyOnixPaidEvent, queryOnixTransaction, assertOnixTransactionPermission, getOnixMode, ONIX_AMOUNTS } from '../lib/onixPayments.ts';
 
 const env = { ...process.env };
 const originalFetch = globalThis.fetch;
@@ -138,4 +138,24 @@ test('manual reconciliation uses the same identifier and rejects unrelated resul
     return Response.json({ id: 'tx-123', clientIdentifier: 'different' });
   };
   await assert.rejects(queryOnixTransaction(order.identifier), { code: 'ONIX_ORDER_MISMATCH' });
+});
+
+test('credentials preflight verifies transaction permission without generating Pix', async () => {
+  let requests = 0;
+  globalThis.fetch = async (url, init) => {
+    requests++;
+    assert.equal(url, 'https://app.onixpayments.com.br/api/v1/gateway/producer/credentials');
+    assert.equal(init.method, 'GET');
+    return Response.json({permissions:['PRODUCER_TRANSACTIONS'],grantAllPermissions:false,expiresAt:null});
+  };
+  await assertOnixTransactionPermission();
+  assert.equal(requests,1);
+  globalThis.fetch=async()=>Response.json({permissions:['PRODUCER_DATA'],grantAllPermissions:false});
+  await assert.rejects(assertOnixTransactionPermission(),{code:'ONIX_PERMISSION_MISSING'});
+});
+test('upstream diagnostic reveals only allowlisted information', async () => {
+  globalThis.fetch=async()=>Response.json({errorCode:'GATEWAY_NO_CREDENTIALS',message:'Sua conta está desativada. secret-example'}, {status:401});
+  await assert.rejects(assertOnixTransactionPermission(),error=>error.diagnostic==='HTTP 401 / GATEWAY_NO_CREDENTIALS / ACCOUNT_INACTIVE' && !String(error.diagnostic).includes('secret-example'));
+  globalThis.fetch=async()=>Response.json({errorCode:'unknown-secret',details:{document:'private-identity'}},{status:400});
+  await assert.rejects(createOnixPix(order),error=>error.diagnostic==='HTTP 400 / UNSPECIFIED / DOCUMENT_REQUIRED_OR_INVALID');
 });

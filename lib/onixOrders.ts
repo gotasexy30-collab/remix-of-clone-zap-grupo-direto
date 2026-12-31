@@ -178,7 +178,7 @@ export async function onixVerifiedTransaction(paymentId: string) {
     metadata: { offer_type: row.offer, session_id:row.session_id, parent_payment_id:row.parent_payment_id, meta:row.meta || {} },
   };
 }
-export function onixErrorResponse(error: unknown, res: any) {
+export function onixErrorResponse(error: unknown, res: any, adminDiagnostic = false) {
   const code = error instanceof OnixError ? error.code : 'ONIX_INTERNAL_ERROR';
   const status = error instanceof OnixError ? error.status : 503;
   // No gateway response body, transaction token or customer information in logs.
@@ -188,5 +188,6 @@ export function onixErrorResponse(error: unknown, res: any) {
     : code === 'ONIX_DISABLED' ? 'Onix não está habilitada.'
     : code === 'ONIX_ORDER_NOT_FOUND' ? 'PIX não localizado nesta sessão.'
     : 'Não foi possível processar o PIX da Onix.';
-  return res.status(status).json({ error: message, code });
+  const diagnostic = error instanceof OnixError ? error.diagnostic : undefined;
+  return res.status(status).json({ error: adminDiagnostic && diagnostic ? message + ' (' + diagnostic + ')' : message, code });
 }

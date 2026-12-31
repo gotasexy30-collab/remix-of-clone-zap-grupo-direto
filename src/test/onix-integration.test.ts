@@ -60,6 +60,13 @@ describe('parallel payment routes',()=>{
     await generatePix({method:'POST',headers:{authorization:'Bearer fake'},body:{gateway_test:'onix',amount:19.9,metadata:{session_id:'session1'}}},r);
     expect(r.statusCode).toBe(403);expect(f).toHaveBeenCalledTimes(1);
   });
+  it('admin preflight refuses absent transaction permission without reserving or creating a PIX',async()=>{
+    f.mockResolvedValueOnce(json({email:'admin@meusistema.com'})).mockResolvedValueOnce(json({permissions:['PRODUCER_DATA'],grantAllPermissions:false}));
+    const r=res();
+    await generatePix({method:'POST',headers:{authorization:'Bearer fake'},body:{gateway_test:'onix',amount:19.9,metadata:{session_id:'session1'}}},r);
+    expect(r.statusCode).toBe(403);expect(r.body.code).toBe('ONIX_PERMISSION_MISSING');
+    expect(r.body.error).toContain('PERMISSION_TRANSACTIONS_REQUIRED');expect(f).toHaveBeenCalledTimes(2);
+  });
   it('live mode rejects a tampered value without creating Nexus or Onix charge',async()=>{
     vi.stubEnv('ONIX_MODE','live');
     const r=res();
@@ -70,6 +77,7 @@ describe('parallel payment routes',()=>{
     let reserved:any;
     f.mockImplementation(async(url,init)=>{
       if(String(url).endsWith('/auth/v1/user')) return json({email:'admin@meusistema.com'});
+      if(String(url).endsWith('/producer/credentials')) return json({permissions:['PRODUCER_TRANSACTIONS'],grantAllPermissions:false,expiresAt:null});
       if(String(url).endsWith('/onix_orders') && init.method==='POST') {reserved=JSON.parse(init.body);return json([reserved],201);}
       if(String(url).includes('onixpayments.com.br')) {
         const body=JSON.parse(init.body);
@@ -87,7 +95,7 @@ describe('parallel payment routes',()=>{
     expect(r.statusCode).toBe(200);expect(r.body.id).toBe('onix_tx1');
     expect(r.body.qr_code_base64).toMatch(/^data:image\/png;base64,/);
     expect(r.body).not.toHaveProperty('token_hash');
-    expect(f).toHaveBeenCalledTimes(4);
+    expect(f).toHaveBeenCalledTimes(5);
   });
   it('reuses reserved PIX, never creates a second charge on duplicate click',async()=>{
     f.mockResolvedValueOnce(json({},409)).mockResolvedValueOnce(json([primary]));
