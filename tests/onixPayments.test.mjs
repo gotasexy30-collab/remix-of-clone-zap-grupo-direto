@@ -6,7 +6,7 @@ import { createOnixPix, verifyOnixPaidEvent, queryOnixTransaction, assertOnixTra
 const env = { ...process.env };
 const originalFetch = globalThis.fetch;
 const order = { identifier: 'order-123', offer: 'main', sessionId: 'session-123' };
-const customer = { name: 'Comprador não identificado', email: 'nao-identificado@example.com' };
+const customer = { name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999' };
 const token = 'mock-token';
 const hash = createHash('sha256').update(token).digest('hex');
 const stored = { ...order, paymentId: 'onix_tx-123', tokenHash: hash };
@@ -45,7 +45,7 @@ test('official creation contract uses BRL, authorized generic name/email and fix
     assert.deepEqual(body.client, customer);
     assert.equal('document' in body.client, false);
     assert.equal('cpf' in body.client, false);
-    assert.equal('phone' in body.client, false);
+    assert.equal(body.client.phone, '(11) 99999-9999');
     assert.equal(body.callbackUrl, process.env.ONIX_CALLBACK_URL);
     assert.equal(body.isStrictWebhookToken, true);
     assert.equal(body.products[0].price, 19.9);
@@ -68,7 +68,7 @@ test('second offer fixed at 7.90 and requires parent', async () => {
   await createOnixPix({ ...order, offer: 'group_protection', parentPaymentId: 'onix_parent' }, customer);
   assert.deepEqual(ONIX_AMOUNTS, { main: 19.90, group_protection: 7.90 });
 });
-test('untrusted customer, phone and CPF are never forwarded', async () => {
+test('untrusted buyer data is never forwarded; only the documented example phone is sent', async () => {
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(init.body);
     assert.deepEqual(body.client, customer);

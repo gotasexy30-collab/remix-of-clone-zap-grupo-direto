@@ -16,7 +16,7 @@ const primary = {
   approved_at:null,next_reconcile_at:new Date(Date.now()+300000).toISOString(),meta:{fbp:'fb.1.100.123',user_agent:'TestBrowser'},
 };
 const second = { ...primary,identifier:'gz-second',payment_id:'onix_tx2',offer:'group_protection',parent_payment_id:'onix_tx1',amount:7.9 };
-const event = (row = primary) => ({event:'TRANSACTION_PAID',token,client:{name:'Comprador não identificado',email:'nao-identificado@example.com'},transaction:{
+const event = (row = primary) => ({event:'TRANSACTION_PAID',token,client:{name:'Comprador não identificado',email:'nao-identificado@example.com',phone:'(11) 99999-9999'},transaction:{
   id:row.payment_id.slice(5),identifier:row.identifier,status:'COMPLETED',paymentMethod:'PIX',currency:'BRL',originalCurrency:'BRL',amount:row.amount,originalAmount:row.amount,payedAt:now,
 }});
 function res() {
@@ -81,7 +81,7 @@ describe('parallel payment routes',()=>{
       if(String(url).endsWith('/onix_orders') && init.method==='POST') {reserved=JSON.parse(init.body);return json([reserved],201);}
       if(String(url).includes('onixpayments.com.br')) {
         const body=JSON.parse(init.body);
-        expect(body.client).toEqual({name:'Comprador não identificado',email:'nao-identificado@example.com'});
+        expect(body.client).toEqual({name:'Comprador não identificado',email:'nao-identificado@example.com',phone:'(11) 99999-9999'});
         expect(body.amount).toBe(19.9);
         expect(body.identifier).toBe(reserved.identifier);
         expect(JSON.stringify(body)).not.toContain('00000000000');
@@ -169,7 +169,7 @@ describe('Onix confirmation',()=>{
     const transaction=await onixVerifiedTransaction('onix_tx1');
     expect(transaction?.metadata.meta).toEqual(meta);
   });
-  it('CAPI sends one stable purchase event without fictitious name/email, and does not call Nexus',async()=>{
+  it('CAPI sends one stable purchase event without fictitious name/email/phone, and does not call Nexus',async()=>{
     vi.stubEnv('META_CAPI_TOKEN','server-meta-token');
     const purchase={id:'purchase1',mp_payment_id:'onix_tx1',amount:19.9,status:'approved',approved_at:now,session_id:'session1',meta_capi_enqueued_at:now,meta_capi_sent_at:null,meta_capi_next_attempt_at:null,meta_capi_attempts:0};
     f.mockImplementation(async(url,init)=>{
