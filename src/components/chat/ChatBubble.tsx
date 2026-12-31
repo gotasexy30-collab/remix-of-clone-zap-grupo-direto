@@ -21,6 +21,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
   playingAudioId,
   setPlayingAudioId
 }) => {
+  const [failedMedia, setFailedMedia] = React.useState<string | null>(null);
 
   if (type === 'audio') {
     if (isUser) return null;
@@ -43,6 +44,9 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
 
   const displayContent = content as string;
 
+  // Preserve the message sequence; hide only media bubbles that actually fail to load.
+  if (!isUser && isMedia && failedMedia === displayContent) return null;
+
   if (isUser) {
     return (
       <div className="flex mb-2 justify-end animate-fadeIn">
@@ -62,7 +66,7 @@ export const ChatBubble: React.FC<ChatBubbleProps> = ({
       <img src={localStorage.getItem('chat_profile_photo') || "https://midia.jdfnu287h7dujn2jndjsifd.com/perfil.webp"} className="w-[30px] h-[30px] rounded-full mr-2" />
       <div className={`relative max-w-[80%] bg-[#262d31] rounded-[18px] rounded-tl-none shadow-sm ${isMedia ? 'p-1' : 'p-2 px-3'}`}>
         {isMedia ? (
-          <img src={displayContent} className="w-full max-w-[300px] rounded-lg" alt="media" loading="lazy" />
+          <img src={displayContent} className="w-full max-w-[300px] rounded-lg" alt="media" loading="lazy" onError={() => setFailedMedia(displayContent)} />
         ) : (
           <p className="text-[#e9edef] text-[15px] leading-snug whitespace-pre-wrap break-words">{displayContent}</p>
         )}
