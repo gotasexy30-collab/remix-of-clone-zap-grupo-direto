@@ -34,8 +34,9 @@ function assertOrder(order: OnixOrder) {
 // The merchant confirmed that Onix accepts generic client name/email.
 // Reserved example domain (no genuine buyer identity or real contact).
 // Onix support confirmed an example phone is acceptable. Use their documented example, not a generated third-party number.
-// Never accept customer fields from the frontend; CPF and document are never sent.
-const ONIX_CLIENT = Object.freeze({ name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999' });
+// Onix support also confirmed fictitious documents are acceptable. Use the literal non-valid example from their docs, not a generated valid CPF.
+// Never accept customer fields from the frontend or forward these placeholders to analytics.
+const ONIX_CLIENT = Object.freeze({ name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999', document: '123.456.789-00' });
 export function isOnixPaymentId(id: unknown): id is string {
   return typeof id === 'string' && /^onix_[A-Za-z0-9_-]{1,120}$/.test(id);
 }
