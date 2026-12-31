@@ -72,20 +72,60 @@ const knownProviderCodes = new Set([
 async function rejectionDiagnostic(response: Response, endpoint: string) {
   const result: any = await response.json().catch(() => null);
   const providerCode = knownProviderCodes.has(result?.errorCode) ? result.errorCode : 'UNSPECIFIED';
-  // Search for known categories only; never log the searched strings or arbitrary values.
-  const details = JSON.stringify({message: result?.message, details: result?.details, errorDescription:result?.errorDescription})
-    .slice(0, 12000).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  const reason =
-    /conta.{0,25}(desativad|inativ|nao esta ativ)|produtor.{0,25}(inativ|nao esta ativ|desativad)/.test(details) ? 'ACCOUNT_INACTIVE' :
-    /expirad|expired/.test(details) && /credencial|chave|key/.test(details) ? 'KEY_EXPIRED' :
-    /telefone|phone|celular/.test(details) ? 'PHONE_REQUIRED_OR_INVALID' :
-    /document|\bcpf\b|\bcnpj\b/.test(details) ? 'DOCUMENT_REQUIRED_OR_INVALID' :
-    /e-?mail/.test(details) ? 'EMAIL_REQUIRED_OR_INVALID' :
-    /callback|webhook/.test(details) ? 'CALLBACK_REJECTED' :
-    /localiza|location|geogra|pais|country/.test(details) ? 'LOCATION_RESTRICTED' :
-    providerCode === 'GATEWAY_PERMISSION_DENIED' ? 'PERMISSION_DENIED' :
-    [401,403].includes(response.status) ? 'AUTH_OR_PERMISSION' : 'UNSPECIFIED';
-  const diagnostic = 'HTTP ' + response.status + ' / ' + providerCode + ' / ' + reason;
+  // Inspect each structured field/error independently rather than short-circuiting.
+  // Only emit fixed field names/reason codes, never upstream values, IDs or credentials.
+  const normalize = (value: string) => value.slice(0, 12000).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const texts: string[] = [];
+  const walk = (value: unknown, path = '', depth = 0) => {
+    if (depth > 8 || texts.length >= 160) return;
+    if (typeof value === 'string') { texts.push(normalize(path + ' ' + value)); return; }
+    if (Array.isArray(value)) { for (const child of value.slice(0, 100)) walk(child, path, depth + 1); return; }
+    if (value && typeof value === 'object') {
+      // Validation errors often pair "field"/"path"/"property" with message/constraints.
+      const obj=value as Record<string, unknown>;
+      const field = [obj.field,obj.path,obj.property].filter(x=>typeof x==='string'||Array.isArray(x)).map(x=>String(x)).join(' ');
+      const prefix=path+' '+field;
+      for(const [key,child] of Object.entries(obj).slice(0,100)) walk(child,prefix+' '+key,depth+1);
+    }
+  };
+  walk(result?.message);
+  walk(result?.details);
+  walk(result?.errorDescription);
+  walk(result?.errors);
+  const all = texts.join(' ').slice(0, 40000);
+  const reasons = new Set<string>();
+  if (/conta.{0,25}(desativad|inativ|nao esta ativ)|produtor.{0,25}(inativ|nao esta ativ|desativad)/.test(all)) reasons.add('ACCOUNT_INACTIVE');
+  if (/expirad|expired/.test(all) && /credencial|chave|key/.test(all)) reasons.add('KEY_EXPIRED');
+  if (providerCode === 'GATEWAY_PERMISSION_DENIED') reasons.add('PERMISSION_DENIED');
+  if (/localiza|location|geogra|pais|country/.test(all)) reasons.add('LOCATION_RESTRICTED');
+  const fields: Array<[string,RegExp]> = [
+    ['PHONE', /telefone|phone|celular/],
+    ['DOCUMENT', /document|\bcpf\b|\bcnpj\b/],
+    ['EMAIL', /e-?mail/],
+    ['NAME', /\bnome\b|client[. ]name|customer[. ]name/],
+    ['AMOUNT', /\bamount\b|valor.{0,15}(total|transac|pagamento)|valor invalido/],
+    ['PRODUCTS', /\bproducts?\b|\bprodutos?\b|quantity|quantidade/],
+    ['IDENTIFIER', /\bidentifier\b|\bidentificador\b/],
+    ['CALLBACK', /callback|webhook/],
+    ['DUE_DATE', /due.?date|vencimento/],
+  ];
+  for (const [field,pattern] of fields) {
+    const matches=texts.filter(t=>pattern.test(t));
+    if (!matches.length) continue;
+    // Infer a specific rule only from text tied to this one field. If a single
+    // sentence lists several fields, keep their reasons generic rather than misattribute.
+    const specific=matches.filter(t=>fields.filter(([,p])=>p.test(t)).length===1);
+    let refined=false;
+    for(const part of specific) {
+      if (/digito.{0,15}verificador|checksum|check digit/.test(part)) { reasons.add(field+'_CHECKSUM_INVALID'); refined=true; }
+      else if (/obrigat|required|missing|ausent|nao informad|not provided|isdefined|must be provided/.test(part)) { reasons.add(field+'_REQUIRED'); refined=true; }
+      else if (/formato|format|length|comprimento|tamanho|numeros? de digitos/.test(part)) { reasons.add(field+'_FORMAT_INVALID'); refined=true; }
+      else if (/invalid|incorret|incorrect|not valid|isvalid/.test(part)) { reasons.add(field+'_INVALID'); refined=true; }
+    }
+    if (!refined) reasons.add(field==='CALLBACK'?'CALLBACK_REJECTED':field+'_REQUIRED_OR_INVALID');
+  }
+  if(!reasons.size) reasons.add([401,403].includes(response.status)?'AUTH_OR_PERMISSION':'UNSPECIFIED');
+  const diagnostic = 'HTTP ' + response.status + ' / ' + providerCode + ' / ' + [...reasons].join(', ');
   console.warn('[Onix] upstream', endpoint, diagnostic);
   return diagnostic;
 }
@@ -110,7 +150,16 @@ async function call(path: string, body?: object) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new OnixError('ONIX_INVALID_RESPONSE', 502);
   return data as Record<string, any>;
 }
-export function assertOnixConfigured() { credentials(); callbackUrl(); }
+// A provider-approved test identifier can be configured server-side later without
+// putting it in Git. Never generate a mathematically valid arbitrary CPF/CNPJ.
+function onixClient() {
+  const configured = process.env.ONIX_EXAMPLE_DOCUMENT?.trim();
+  if (!configured) return ONIX_CLIENT;
+  const digits = configured.replace(/[.\/\-\s]/g, '');
+  if (!/^\d{11}$|^\d{14}$/.test(digits)) throw new OnixError('ONIX_EXAMPLE_DOCUMENT_INVALID', 503, 'DOCUMENT_CONFIG_FORMAT_INVALID');
+  return { ...ONIX_CLIENT, document: configured };
+}
+export function assertOnixConfigured() { credentials(); callbackUrl(); onixClient(); }
 // Admin test only: no transaction or balance access, and no call on public checkout.
 export async function assertOnixTransactionPermission() {
   const data = await call('/producer/credentials');
@@ -125,7 +174,7 @@ export async function assertOnixTransactionPermission() {
 export async function createOnixPix(order: OnixOrder): Promise<OnixCreated> {
   assertOrder(order);
   const data = await call('/pix/receive', {
-    identifier: order.identifier, amount: ONIX_AMOUNTS[order.offer], client: ONIX_CLIENT,
+    identifier: order.identifier, amount: ONIX_AMOUNTS[order.offer], client: onixClient(),
     products: [{ id: order.offer, name: order.offer === 'main' ? 'Acesso ao grupo' : 'Proteção do Grupo', quantity: 1, price: ONIX_AMOUNTS[order.offer], physical: false }],
     callbackUrl: callbackUrl(), isStrictWebhookToken: true,
   });

@@ -6,6 +6,7 @@ Variáveis de servidor, somente Production:
 - ONIX_SECRET_KEY (Secret)
 - ONIX_MODE=test (Config; valor padrão quando ausente é disabled)
 - ONIX_CALLBACK_URL=https://zap-pessoal.life/api/onix-webhook (Config; URL HTTPS única e estável)
+- ONIX_EXAMPLE_DOCUMENT (Secret; opcional, apenas o documento de teste específico fornecido/autorizado pela Onix, jamais um CPF válido aleatório). Se ausente, permanece o exemplo literal da documentação que a adquirente pode rejeitar.
 
 Não remover NEXUSPAG_API_KEY. Não usar prefixo VITE_ para credenciais. Não colar valores em Git/chat. A implantação deve ocorrer depois de verificar as variáveis e aplicar a migração aditiva ao banco **zfkixusybzbtnvufufrm**. O config.toml do repo é antigo e aponta a outro projeto; não usar para aplicar migrations.
 
@@ -33,3 +34,5 @@ Não remover NEXUSPAG_API_KEY. Não usar prefixo VITE_ para credenciais. Não co
 7. Se token não chegou/PIX retornou incompleto, verificar manualmente em Onix antes de reemitir. NUNCA criar nova cobrança às cegas.
 
 Documentação: https://app.onixpayments.com.br/docs/v1/llms-full.txt e https://app.onixpayments.com.br/docs/v1/faq/polling-blocked
+
+Diagnóstico: o adaptador enumera todas as categorias reconhecidas de erros na resposta (campos, regras detectáveis, HTTP e código do gateway), sem copiar mensagens brutas ou identificadores. Se a API interromper no primeiro erro, os erros ainda não retornados não podem ser antecipados; pedir matriz de requisitos da conta à Onix.

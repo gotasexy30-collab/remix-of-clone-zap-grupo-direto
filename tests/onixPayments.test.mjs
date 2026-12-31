@@ -159,3 +159,34 @@ test('upstream diagnostic reveals only allowlisted information', async () => {
   globalThis.fetch=async()=>Response.json({errorCode:'unknown-secret',details:{document:'private-identity'}},{status:400});
   await assert.rejects(createOnixPix(order),error=>error.diagnostic==='HTTP 400 / UNSPECIFIED / DOCUMENT_REQUIRED_OR_INVALID');
 });
+
+test('all independent upstream validation errors are reported together without raw values', async () => {
+  globalThis.fetch=async()=>Response.json({errorCode:'GATEWAY_INVALID_ARGUMENT',details:[
+    {field:'client.document',message:'CPF com dígito verificador inválido',value:'private-identity'},
+    {field:'client.phone',message:'Campo obrigatório',value:'private-phone'},
+    {field:'client.email',message:'Formato inválido'},
+    {field:'callbackUrl',message:'URL inválida'},
+    {field:'amount',message:'Valor inválido'},
+  ]},{status:422});
+  await assert.rejects(createOnixPix(order),error=>{
+    for(const code of ['DOCUMENT_CHECKSUM_INVALID','PHONE_REQUIRED','EMAIL_FORMAT_INVALID','CALLBACK_INVALID','AMOUNT_INVALID']) assert.ok(error.diagnostic.includes(code),error.diagnostic);
+    assert.ok(!error.diagnostic.includes('private-'));
+    return true;
+  });
+});
+test('combined upstream message reports all fields without assuming distinct rules', async () => {
+  globalThis.fetch=async()=>Response.json({errorCode:'GATEWAY_INVALID_DATA',message:'phone, CPF e email inválidos'},{status:400});
+  await assert.rejects(createOnixPix(order),error=>['PHONE_REQUIRED_OR_INVALID','DOCUMENT_REQUIRED_OR_INVALID','EMAIL_REQUIRED_OR_INVALID'].every(x=>error.diagnostic.includes(x)));
+});
+test('operator document override is server only and rejects malformed input before gateway request', async () => {
+  const previous=process.env.ONIX_EXAMPLE_DOCUMENT;
+  try {
+    process.env.ONIX_EXAMPLE_DOCUMENT='not-a-document';
+    await assert.rejects(createOnixPix(order),{code:'ONIX_EXAMPLE_DOCUMENT_INVALID'});
+    process.env.ONIX_EXAMPLE_DOCUMENT='000.000.000-00';
+    globalThis.fetch=async(_url,init)=>{assert.equal(JSON.parse(init.body).client.document,'000.000.000-00');return ok();};
+    await createOnixPix(order);
+  } finally {
+    if(previous===undefined) delete process.env.ONIX_EXAMPLE_DOCUMENT; else process.env.ONIX_EXAMPLE_DOCUMENT=previous;
+  }
+});
