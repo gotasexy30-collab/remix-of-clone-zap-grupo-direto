@@ -34,9 +34,10 @@ function assertOrder(order: OnixOrder) {
 // The merchant confirmed that Onix accepts generic client name/email.
 // Reserved example domain (no genuine buyer identity or real contact).
 // Onix support confirmed an example phone is acceptable. Use their documented example, not a generated third-party number.
-// Onix support also confirmed fictitious documents are acceptable. Use the literal non-valid example from their docs, not a generated valid CPF.
+// Onix support confirmed fictitious documents are acceptable. Use the example explicitly supplied and approved by their official document validator, not a generated number.
+// https://app.onixpayments.com.br/docs/v1/document-validator
 // Never accept customer fields from the frontend or forward these placeholders to analytics.
-const ONIX_CLIENT = Object.freeze({ name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999', document: '123.456.789-00' });
+const ONIX_CLIENT = Object.freeze({ name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999', document: '123.456.789-09' });
 export function isOnixPaymentId(id: unknown): id is string {
   return typeof id === 'string' && /^onix_[A-Za-z0-9_-]{1,120}$/.test(id);
 }
@@ -69,8 +70,7 @@ const knownProviderCodes = new Set([
   'GATEWAY_INTERNAL_SERVER_ERROR', 'GATEWAY_UNAVAILABLE', 'GATEWAY_UNAUTHENTICATED',
   'GATEWAY_ABORTED', 'GATEWAY_INTERNAL', 'NOT_FOUND',
 ]);
-async function rejectionDiagnostic(response: Response, endpoint: string) {
-  const result: any = await response.json().catch(() => null);
+function describeRejection(status: number, result: any, endpoint: string, businessStatus?: string) {
   const providerCode = knownProviderCodes.has(result?.errorCode) ? result.errorCode : 'UNSPECIFIED';
   // Inspect each structured field/error independently rather than short-circuiting.
   // Only emit fixed field names/reason codes, never upstream values, IDs or credentials.
@@ -124,8 +124,8 @@ async function rejectionDiagnostic(response: Response, endpoint: string) {
     }
     if (!refined) reasons.add(field==='CALLBACK'?'CALLBACK_REJECTED':field+'_REQUIRED_OR_INVALID');
   }
-  if(!reasons.size) reasons.add([401,403].includes(response.status)?'AUTH_OR_PERMISSION':'UNSPECIFIED');
-  const diagnostic = 'HTTP ' + response.status + ' / ' + providerCode + ' / ' + [...reasons].join(', ');
+  if(!reasons.size) reasons.add([401,403].includes(status)?'AUTH_OR_PERMISSION':'UNSPECIFIED');
+  const diagnostic = 'HTTP ' + status + ' / ' + providerCode + ' / ' + [...reasons].join(', ') + (businessStatus ? ' / STATUS_' + businessStatus : '');
   console.warn('[Onix] upstream', endpoint, diagnostic);
   return diagnostic;
 }
@@ -143,7 +143,7 @@ async function call(path: string, body?: object) {
     throw new OnixError('ONIX_REQUEST_UNCERTAIN', 502);
   }
   if (!response.ok) {
-    const diagnostic = await rejectionDiagnostic(response, path.split('?')[0]);
+    const diagnostic = describeRejection(response.status, await response.json().catch(() => null), path.split('?')[0]);
     throw new OnixError(response.status === 429 ? 'ONIX_RATE_LIMITED' : [400,401,403,422].includes(response.status) ? 'ONIX_REQUEST_REJECTED' : 'ONIX_REQUEST_UNCERTAIN', response.status === 429 ? 429 : 502, diagnostic);
   }
   const data: unknown = await response.json().catch(() => null);
@@ -154,7 +154,10 @@ async function call(path: string, body?: object) {
 // putting it in Git. Never generate a mathematically valid arbitrary CPF/CNPJ.
 function onixClient() {
   const configured = process.env.ONIX_EXAMPLE_DOCUMENT?.trim();
-  if (!configured) return ONIX_CLIENT;
+  if (!configured) {
+    if (getOnixMode() === 'live') throw new OnixError('ONIX_EXAMPLE_DOCUMENT_NOT_CONFIGURED',503,'DOCUMENT_CONFIG_REQUIRED_FOR_LIVE');
+    return ONIX_CLIENT;
+  }
   const digits = configured.replace(/[.\/\-\s]/g, '');
   if (!/^\d{11}$|^\d{14}$/.test(digits)) throw new OnixError('ONIX_EXAMPLE_DOCUMENT_INVALID', 503, 'DOCUMENT_CONFIG_FORMAT_INVALID');
   return { ...ONIX_CLIENT, document: configured };
@@ -178,6 +181,11 @@ export async function createOnixPix(order: OnixOrder): Promise<OnixCreated> {
     products: [{ id: order.offer, name: order.offer === 'main' ? 'Acesso ao grupo' : 'Proteção do Grupo', quantity: 1, price: ONIX_AMOUNTS[order.offer], physical: false }],
     callbackUrl: callbackUrl(), isStrictWebhookToken: true,
   });
+  // Documented business failure can arrive with HTTP 200; preserve uncertain reservation
+  // and expose only sanitized diagnostics, rather than assuming a new charge is safe.
+  const failureStatuses = ['FAILED','REJECTED','CANCELED','REFUNDED','CHARGED_BACK','EXPIRED'];
+  const failureStatus = [data.status,data.transactionStatus].find(value=>failureStatuses.includes(value));
+  if(failureStatus) throw new OnixError('ONIX_INCOMPLETE_PIX',502,describeRejection(200,data,'/pix/receive',failureStatus));
   // OK means PIX created, not paid. Only the verified paid event releases access.
   if (!['OK', 'PENDING'].includes(data.status) ||
       (data.transactionStatus != null && data.transactionStatus !== 'PENDING') ||

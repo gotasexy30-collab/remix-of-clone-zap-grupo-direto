@@ -6,7 +6,7 @@ import { createOnixPix, verifyOnixPaidEvent, queryOnixTransaction, assertOnixTra
 const env = { ...process.env };
 const originalFetch = globalThis.fetch;
 const order = { identifier: 'order-123', offer: 'main', sessionId: 'session-123' };
-const customer = { name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999', document:'123.456.789-00' };
+const customer = { name: 'Comprador não identificado', email: 'nao-identificado@example.com', phone: '(11) 99999-9999', document:'123.456.789-09' };
 const token = 'mock-token';
 const hash = createHash('sha256').update(token).digest('hex');
 const stored = { ...order, paymentId: 'onix_tx-123', tokenHash: hash };
@@ -43,7 +43,7 @@ test('official creation contract uses BRL, authorized example identity fields an
     assert.equal(body.identifier, order.identifier);
     assert.equal(body.amount, 19.9);
     assert.deepEqual(body.client, customer);
-    assert.equal(body.client.document, '123.456.789-00');
+    assert.equal(body.client.document, '123.456.789-09');
     assert.equal('cpf' in body.client, false);
     assert.equal(body.client.phone, '(11) 99999-9999');
     assert.equal(body.callbackUrl, process.env.ONIX_CALLBACK_URL);
@@ -188,5 +188,22 @@ test('operator document override is server only and rejects malformed input befo
     await createOnixPix(order);
   } finally {
     if(previous===undefined) delete process.env.ONIX_EXAMPLE_DOCUMENT; else process.env.ONIX_EXAMPLE_DOCUMENT=previous;
+  }
+});
+
+test('HTTP 200 with documented failed status surfaces sanitized reason and does not retry', async()=>{
+  let requests=0;
+  globalThis.fetch=async()=>{requests++;return Response.json({status:'FAILED',transactionStatus:'FAILED',errorDescription:'CPF inválido; private-info'});};
+  await assert.rejects(createOnixPix(order),error=>error.code==='ONIX_INCOMPLETE_PIX'&&error.diagnostic.includes('DOCUMENT_INVALID')&&error.diagnostic.includes('STATUS_FAILED')&&!error.diagnostic.includes('private-info'));
+  assert.equal(requests,1);
+});
+test('live mode does not silently use the validator example when operator document is missing', async()=>{
+  const previous=process.env.ONIX_MODE;const document=process.env.ONIX_EXAMPLE_DOCUMENT;
+  try{
+    process.env.ONIX_MODE='live';delete process.env.ONIX_EXAMPLE_DOCUMENT;
+    await assert.rejects(createOnixPix(order),{code:'ONIX_EXAMPLE_DOCUMENT_NOT_CONFIGURED'});
+  }finally{
+    if(previous===undefined)delete process.env.ONIX_MODE;else process.env.ONIX_MODE=previous;
+    if(document===undefined)delete process.env.ONIX_EXAMPLE_DOCUMENT;else process.env.ONIX_EXAMPLE_DOCUMENT=document;
   }
 });

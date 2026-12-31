@@ -16,7 +16,7 @@ const primary = {
   approved_at:null,next_reconcile_at:new Date(Date.now()+300000).toISOString(),meta:{fbp:'fb.1.100.123',user_agent:'TestBrowser'},
 };
 const second = { ...primary,identifier:'gz-second',payment_id:'onix_tx2',offer:'group_protection',parent_payment_id:'onix_tx1',amount:7.9 };
-const event = (row = primary) => ({event:'TRANSACTION_PAID',token,client:{name:'Comprador não identificado',email:'nao-identificado@example.com',phone:'(11) 99999-9999',document:'123.456.789-00'},transaction:{
+const event = (row = primary) => ({event:'TRANSACTION_PAID',token,client:{name:'Comprador não identificado',email:'nao-identificado@example.com',phone:'(11) 99999-9999',document:'123.456.789-09'},transaction:{
   id:row.payment_id.slice(5),identifier:row.identifier,status:'COMPLETED',paymentMethod:'PIX',currency:'BRL',originalCurrency:'BRL',amount:row.amount,originalAmount:row.amount,payedAt:now,
 }});
 function res() {
@@ -81,7 +81,7 @@ describe('parallel payment routes',()=>{
       if(String(url).endsWith('/onix_orders') && init.method==='POST') {reserved=JSON.parse(init.body);return json([reserved],201);}
       if(String(url).includes('onixpayments.com.br')) {
         const body=JSON.parse(init.body);
-        expect(body.client).toEqual({name:'Comprador não identificado',email:'nao-identificado@example.com',phone:'(11) 99999-9999',document:'123.456.789-00'});
+        expect(body.client).toEqual({name:'Comprador não identificado',email:'nao-identificado@example.com',phone:'(11) 99999-9999',document:'123.456.789-09'});
         expect(body.amount).toBe(19.9);
         expect(body.identifier).toBe(reserved.identifier);
         expect(JSON.stringify(body)).not.toContain('00000000000');
