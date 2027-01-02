@@ -103,7 +103,7 @@ export const PaymentPanel: React.FC<PaymentPanelProps> = ({ userCity, userDDD })
     const dynamicMessages: GroupMessage[] = [
       { id: 1, phone: generatePhone(userDDD), content: 'Meu corninho nao para de me ligar gente, afff', avatar: 'https://midia.jdfnu287h7dujn2jndjsifd.com/IMG-20230920-204325646464.webp', delay: 600, time: getCurrentTime() },
       { id: 2, phone: generatePhone(userDDD), content: 'Vou fazer ele esperar, olha como eu to agora gente', avatar: 'https://midia.jdfnu287h7dujn2jndjsifd.com/IMG-20230920-204325646464.webp', delay: 1500, time: getCurrentTime() },
-      { id: 3, phone: generatePhone(userDDD), media: { type: 'image', url: 'https://midia.jdfnu287h7dujn2jndjsifd.com/IMG-20240925-211627.webp' }, avatar: 'https://midia.jdfnu287h7dujn2jndjsifd.com/IMG-20230920-204325646464.webp', delay: 1000, time: getCurrentTime() },
+      { id: 3, phone: generatePhone(userDDD), media: { type: 'image', url: 'https://pub-94312f87220e4ebb91acd81b002be102.r2.dev/M%C3%ADdia%20do%20grupo.webp' }, avatar: 'https://midia.jdfnu287h7dujn2jndjsifd.com/IMG-20230920-204325646464.webp', delay: 1000, time: getCurrentTime() },
       { id: 4, phone: generatePhone(userDDD === '11' ? '21' : '11'), content: 'O meu ja adestrei, pica nova todo dia kkk', avatar: 'https://midia.jdfnu287h7dujn2jndjsifd.com/1718211968653.webp', delay: 2000, time: getCurrentTime() },
       { id: 5, phone: generatePhone(userDDD), content: 'Genteee, o Paulo que entrou ontem me me comeu tao bem', avatar: 'https://midia.jdfnu287h7dujn2jndjsifd.com/1641853871190.webp', delay: 2000, time: getCurrentTime() },
     ];
